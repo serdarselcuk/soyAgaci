@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261221b" />
+  <link rel="stylesheet" href="styles.css?v=20261221c" />
 </head>
 <body>
   <header class="topbar">
@@ -40,8 +40,9 @@
                  placeholder="letters, numbers, _ (3–30)" />
           <small class="muted">Other users find you by this — never by email.</small>
         </label>
-        <label>Email
-          <input id="email" type="email" required autocomplete="email" />
+        <label><span id="emailLabel">Email or username</span>
+          <input id="email" type="text" required autocomplete="username"
+                 placeholder="you@example.com or your_username" />
         </label>
         <label>Password
           <input id="password" type="password" required minlength="8"
@@ -69,9 +70,11 @@
   <!-- App -->
   <main id="appView" class="layout" hidden>
     <aside class="sidebar">
-      <div class="row between"><h2>My trees</h2>
+      <div class="row between"><h2>My tree</h2>
         <button id="newTreeBtn" class="small primary" type="button">+ New</button></div>
       <ul id="treeList" class="tree-list"></ul>
+      <h3 id="sharedTreesHeading" hidden>Shared with me</h3>
+      <ul id="sharedTreeList" class="tree-list"></ul>
 
       <form id="newTreeForm" class="card inset" hidden>
         <h3>New family tree</h3>
@@ -151,12 +154,13 @@
         <div class="card">
           <h3>Import from Excel</h3>
           <p class="muted small">Import the legacy spreadsheet
-            (<code>aileAgaci.xlsx</code>) into a <strong>brand-new tree</strong> —
-            it never merges into an existing tree. Parents and spouses who
-            are named in the sheet but have no row of their own are created
-            as people so the tree stays connected. You will see a preview
-            before anything is written.</p>
-          <label>New tree name
+            (<code>aileAgaci.xlsx</code>) as <strong>your tree</strong> —
+            each user has one tree, so if you already have one, importing
+            replaces it (you will be asked to confirm). It never merges.
+            Parents and spouses who are named in the sheet but have no row
+            of their own are created as people so the tree stays connected.
+            You will see a preview before anything is written.</p>
+          <label>Tree name
             <input id="importTreeName" value="Imported family tree" /></label>
           <label>Excel file (.xlsx)
             <input id="importFile" type="file" accept=".xlsx" /></label>
@@ -164,9 +168,13 @@
             <code>resimler</code> folder)
             <input id="importPhotos" type="file" accept="image/*" multiple /></label>
           <div id="importPreview" class="import-preview" hidden></div>
+          <label id="importReplaceWrap" class="check" hidden>
+            <input type="checkbox" id="importReplaceConfirm" />
+            <span id="importReplaceText">Replace my existing tree</span>
+          </label>
           <div class="row">
             <button id="importBtn" class="primary" type="button" disabled>
-              Import into new tree</button>
+              Import as my tree</button>
           </div>
           <p id="importStatus" class="message" role="status"></p>
           <div id="importReport"></div>
@@ -258,7 +266,7 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261221b"></script>
-  <script type="module" src="app.js?v=20261221b"></script>
+  <script src="config.js?v=20261221c"></script>
+  <script type="module" src="app.js?v=20261221c"></script>
 </body>
 </html>

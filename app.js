@@ -4,7 +4,8 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js";
+  from "./importer.js?v=20261221c";
+import { classifyIdentifier } from "./identifier.js?v=20261221c";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -33,6 +34,9 @@ function say(id, text, isError = false) {
   el.classList.toggle("error", isError);
 }
 const appSay = (t, e) => say("appMessage", t, e);
+// One OWNED tree per user; trees shared with you don't count.
+const ownTree = () =>
+  state.trees.find((t) => t.owner_id === state.user?.id) || null;
 
 // ---------------------------------------------------------------------------
 // Demo store (only used when Supabase is not configured)
@@ -98,7 +102,8 @@ let demo = isLive ? null : demoLoad();
 async function loadProfileAndTrees() {
   if (!isLive) {
     state.profile = demo.profile;
-    state.trees = demo.trees.filter((t) => t.owner_id === state.user.id);
+    const owned = demo.trees.filter((t) => t.owner_id === state.user.id);
+    state.trees = owned.slice(0, 1); // one tree per user
     return;
   }
   const { data: profile, error } = await supabase
@@ -185,7 +190,7 @@ async function loadRequestsAndConnections() {
 async function refresh() {
   await loadProfileAndTrees();
   if (!state.currentTree || !state.trees.some((t) => t.id === state.currentTree.id)) {
-    state.currentTree = state.trees[0] || null;
+    state.currentTree = ownTree() || state.trees[0] || null;
   } else {
     state.currentTree = state.trees.find((t) => t.id === state.currentTree.id);
   }
@@ -209,19 +214,28 @@ function renderSession() {
 }
 
 function renderTrees() {
-  $("treeList").innerHTML = state.trees.length
-    ? state.trees.map((t) => `
+  const own = ownTree();
+  const shared = state.trees.filter((t) => t.owner_id !== state.user.id);
+  const item = (t, label) => `
         <li data-tree="${t.id}" class="${t.id === state.currentTree?.id ? "active" : ""}">
           <strong>${esc(t.name)}</strong>
-          <small>${esc(t.visibility)}${t.owner_id === state.user.id ? " · yours" : " · shared with you"}</small>
-        </li>`).join("")
-    : `<li class="muted">No trees yet — create your first one.</li>`;
+          <small>${esc(t.visibility)} · ${label}</small>
+        </li>`;
+  $("treeList").innerHTML = own
+    ? item(own, "yours")
+    : `<li class="muted">No tree yet — create yours, or import one.</li>`;
+  $("sharedTreesHeading").hidden = !shared.length;
+  $("sharedTreeList").innerHTML =
+    shared.map((t) => item(t, "shared with you")).join("");
   document.querySelectorAll("[data-tree]").forEach((li) =>
     li.addEventListener("click", async () => {
       state.currentTree = state.trees.find((t) => t.id === li.dataset.tree);
       await loadTreeData();
       renderAll();
     }));
+  // One tree per user: no "+ New" once you own one.
+  $("newTreeBtn").hidden = Boolean(own);
+  if (own) $("newTreeForm").hidden = true;
   $("currentTreeName").textContent = state.currentTree?.name || "Select a tree";
   $("currentTreeMeta").textContent = state.currentTree
     ? `${state.persons.length} people · ${state.currentTree.visibility} tree`
@@ -232,6 +246,7 @@ function renderTrees() {
       `You are @${state.profile.username}. Relatives can only request a ` +
       `connection while this is on.`;
   }
+  updateImportGate();
 }
 
 function spouseNames(personId) {
@@ -368,6 +383,10 @@ function renderAll() {
 // Actions
 // ---------------------------------------------------------------------------
 async function createTree(name, rootFirst, rootLast) {
+  if (ownTree()) {
+    throw new Error("You already have a family tree — each user has one " +
+      "tree. Importing again replaces it.");
+  }
   if (!isLive) {
     const tree = { id: crypto.randomUUID(), owner_id: state.user.id, name,
       description: "", visibility: "private", root_person_id: null };
@@ -454,19 +473,20 @@ async function searchUsers(query) {
 }
 
 async function sendRequest(recipient, myPersonId, relationship, message) {
-  if (!state.currentTree || state.currentTree.owner_id !== state.user.id) {
-    throw new Error("Select a tree you own — only the owner can offer it for a connection.");
+  const mine = ownTree();
+  if (!mine) {
+    throw new Error("Create your tree first — only its owner can offer it for a connection.");
   }
   if (!isLive) {
     const persona = state.persons.find((p) => p.id === myPersonId);
     demo.requests.push({
       id: crypto.randomUUID(), requester_id: state.user.id,
-      recipient_id: recipient.id, requester_tree_id: state.currentTree.id,
+      recipient_id: recipient.id, requester_tree_id: mine.id,
       requester_person_id: myPersonId, recipient_tree_id: null,
       recipient_person_id: null, relationship_type: relationship || null,
       relationship_detail: "", message, status: "pending",
       requester_person_name: fullName(persona),
-      requester_tree_name: state.currentTree.name,
+      requester_tree_name: mine.name,
       recipient_person_name: "", recipient_tree_name: "",
       created_at: new Date().toISOString(),
       other_profile: recipient,
@@ -476,7 +496,7 @@ async function sendRequest(recipient, myPersonId, relationship, message) {
   }
   const { error } = await supabase.from("connection_requests").insert({
     requester_id: state.user.id, recipient_id: recipient.id,
-    requester_tree_id: state.currentTree.id,
+    requester_tree_id: mine.id,
     requester_person_id: myPersonId,
     relationship_type: relationship || null, message,
   });
@@ -501,9 +521,10 @@ async function answerRequest(requestId, status) {
 
 async function openAcceptDialog(requestId) {
   state.accepting = state.requests.find((r) => r.id === requestId);
-  const mine = state.trees.filter((t) => t.owner_id === state.user.id);
-  $("acceptTree").innerHTML = mine.map(
-    (t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("");
+  const mine = ownTree() ? [ownTree()] : [];
+  $("acceptTree").innerHTML = mine.length
+    ? mine.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("")
+    : `<option value="">Create your tree first</option>`;
   $("acceptSummary").textContent =
     `${state.accepting.requester_person_name} (in “${state.accepting.requester_tree_name}”) ` +
     `wants to connect to a persona in your tree. You define who, and how they're related.`;
@@ -570,7 +591,7 @@ async function acceptRequest() {
 }
 
 // ---------------------------------------------------------------------------
-// Excel import (legacy aileAgaci.xlsx -> a brand-new tree)
+// Excel import (legacy aileAgaci.xlsx -> your one tree; replaces if confirmed)
 // Pure parsing/resolution lives in importer.js; this is the UI + writes.
 // ---------------------------------------------------------------------------
 let importPlan = null;
@@ -594,6 +615,24 @@ function loadSheetJs() {
 }
 
 const importSay = (t, e) => say("importStatus", t, e);
+
+// One tree per user: importing over an existing owned tree is an explicit
+// replace, gated on a confirm checkbox.
+function updateImportGate() {
+  const own = state.user ? ownTree() : null;
+  const wrap = $("importReplaceWrap");
+  if (!wrap) return;
+  wrap.hidden = !own;
+  if (own) {
+    $("importReplaceText").textContent =
+      `Replace my existing tree “${own.name}” — it and everyone in it ` +
+      `will be deleted, then this import becomes my tree.`;
+  } else {
+    $("importReplaceConfirm").checked = false;
+  }
+  $("importBtn").disabled =
+    !importPlan || importBusy || Boolean(own && !$("importReplaceConfirm").checked);
+}
 
 async function handleImportFile(file) {
   importPlan = null;
@@ -626,7 +665,7 @@ async function handleImportFile(file) {
     if (!rows.length) throw new Error("No data rows found under the header.");
     importPlan = buildImportPlan(rows);
     renderImportPreview();
-    $("importBtn").disabled = false;
+    updateImportGate();
     importSay(isLive
       ? "Preview ready — nothing has been written yet."
       : "Preview ready. Demo mode can preview but not import: " +
@@ -663,9 +702,13 @@ function renderImportPreview() {
       `${s.skippedSelfLinks + s.skippedCycleLinks} link(s) skipped ` +
       `(self-reference or cycle).`);
   }
+  const own = ownTree();
   $("importPreview").innerHTML = `
-    <strong>Preview — importing will create a new tree
-      “${esc($("importTreeName").value.trim() || "Imported family tree")}”</strong>
+    <strong>Preview — importing will ${own
+      ? `REPLACE your existing tree “${esc(own.name)}” with`
+      : "create your tree"} “${esc($("importTreeName").value.trim() || "Imported family tree")}”</strong>
+    ${own ? `<p class="error">⚠️ Your current tree and everyone in it will
+      be deleted first. Tick the confirmation below to proceed.</p>` : ""}
     <table>
       ${line("Spreadsheet rows", s.rows)}
       ${line("People from rows", s.rowPersons)}
@@ -685,6 +728,7 @@ function renderImportPreview() {
     ${warnings.length
       ? `<ul>${warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}`;
   $("importPreview").hidden = false;
+  updateImportGate();
 }
 
 async function insertChunks(table, rows, select, onProgress) {
@@ -710,14 +754,32 @@ async function runImport() {
     return;
   }
   const treeName = $("importTreeName").value.trim() || "Imported family tree";
+  const existing = ownTree();
+  if (existing && !$("importReplaceConfirm").checked) {
+    importSay("Tick the replace confirmation first — importing will " +
+      "delete your existing tree.", true);
+    return;
+  }
   importBusy = true;
   $("importBtn").disabled = true;
   $("importReport").innerHTML = "";
   const plan = importPlan;
-  const progress = { stage: "creating the new tree", people: 0,
-                     parentLinks: 0, partnerships: 0, photos: 0 };
+  const progress = { stage: "creating your tree", people: 0,
+                     parentLinks: 0, partnerships: 0, photos: 0,
+                     replaced: false };
   let tree = null;
   try {
+    if (existing) {
+      progress.stage = "deleting your existing tree (replace)";
+      importSay(`Deleting your existing tree “${existing.name}”…`);
+      const { error: delErr } = await supabase.from("family_trees")
+        .delete().eq("id", existing.id).eq("owner_id", state.user.id);
+      if (delErr) throw delErr;
+      progress.replaced = true;
+      state.trees = state.trees.filter((t) => t.id !== existing.id);
+      if (state.currentTree?.id === existing.id) state.currentTree = null;
+      $("importReplaceConfirm").checked = false;
+    }
     tree = await createTree(treeName, "", "");
     const treeId = tree.id;
 
@@ -803,7 +865,8 @@ async function runImport() {
     $("importReport").innerHTML = `
       <div class="import-preview">
         <strong>Import complete 🌳</strong>
-        <p>Created tree “${esc(treeName)}” with ${progress.people} people
+        <p>${progress.replaced ? "Replaced your old tree with" : "Created"}
+          tree “${esc(treeName)}” with ${progress.people} people
           (${s.rowPersons} from rows, ${s.createdFathers} created fathers,
           ${s.createdMothers} created mothers, ${s.createdSpouses} created
           spouses), ${progress.parentLinks} parent links and
@@ -829,10 +892,12 @@ async function runImport() {
         <p>Inserted so far: ${progress.people} people,
           ${progress.parentLinks} parent links,
           ${progress.partnerships} partnerships, ${progress.photos} photos.
-          ${tree ? `These are in the new tree “${esc(treeName)}” — your ` +
-            `other trees were not touched. You can delete that tree and ` +
-            `retry; a retry always creates another new tree, so partial ` +
-            `data never duplicates into the same tree.` : ""}</p>
+          ${tree ? `These are in your tree “${esc(treeName)}”. You can ` +
+            `delete it and retry the import.` :
+            progress.replaced ? `Your previous tree was already deleted ` +
+            `and no new tree was created — run the import again to ` +
+            `recreate your tree from the spreadsheet.` :
+            `No tree was created; your existing tree was not touched.`}</p>
         ${tree ? `<div class="row">
           <button id="importDeleteTreeBtn" class="danger" type="button">
             Delete the partial tree</button></div>` : ""}
@@ -845,7 +910,7 @@ async function runImport() {
     }
   } finally {
     importBusy = false;
-    $("importBtn").disabled = false;
+    updateImportGate();
   }
 }
 
@@ -861,7 +926,7 @@ function wireImportReportButtons(treeId) {
         .delete().eq("id", treeId);
       if (error) throw error;
       $("importReport").innerHTML = "";
-      importSay("Imported tree deleted. You can run the import again.");
+      importSay("Tree deleted — you have no tree now. You can import again.");
       if (state.currentTree?.id === treeId) state.currentTree = null;
       await refresh();
     } catch (e) { importSay(e.message, true); }
@@ -879,19 +944,60 @@ function setAuthMode(mode) {
   $("usernameField").hidden = mode !== "signup";
   $("authSubmit").textContent = mode === "signup" ? "Create account" : "Log in";
   $("forgotPassword").hidden = mode !== "login";
+  // Login: one identifier field (email OR username). Signup: email.
+  $("emailLabel").textContent =
+    mode === "signup" ? "Email" : "Email or username";
+  $("email").type = mode === "signup" ? "email" : "text";
+  $("email").autocomplete = mode === "signup" ? "email" : "username";
+  $("email").placeholder =
+    mode === "signup" ? "you@example.com" : "you@example.com or your_username";
   $("password").autocomplete =
     mode === "signup" ? "new-password" : "current-password";
+}
+
+async function loginWithUsername(username, password) {
+  let res;
+  try {
+    res = await fetch(`${config.supabaseUrl}/functions/v1/login`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: config.supabaseAnonKey,
+        Authorization: `Bearer ${config.supabaseAnonKey}`,
+      },
+      body: JSON.stringify({ identifier: username, password }),
+    });
+  } catch {
+    throw new Error("Username login is not enabled yet — log in with " +
+      "your email instead.");
+  }
+  if (res.status === 404) {
+    throw new Error("Username login is not enabled yet — log in with " +
+      "your email instead.");
+  }
+  const body = await res.json().catch(() => null);
+  if (!res.ok || !body?.access_token) {
+    if (res.status === 401) throw new Error("Invalid login credentials");
+    throw new Error("Username login is not enabled yet — log in with " +
+      "your email instead.");
+  }
+  const { data, error } = await supabase.auth.setSession({
+    access_token: body.access_token,
+    refresh_token: body.refresh_token,
+  });
+  if (error) throw error;
+  return data.user;
 }
 
 async function handleAuth(event) {
   event.preventDefault();
   say("authMessage", "");
-  const email = $("email").value.trim();
+  const identifier = $("email").value.trim();
   const password = $("password").value;
   try {
     if (!isLive) {
       if (state.authMode === "signup" || !demo) {
-        demo = demoSeed(email, $("username").value.trim(),
+        demo = demoSeed(identifier, $("username").value.trim(),
                         $("displayName").value.trim());
         demoSave(demo);
       }
@@ -901,7 +1007,7 @@ async function handleAuth(event) {
     }
     if (state.authMode === "signup") {
       const { data, error } = await supabase.auth.signUp({
-        email, password,
+        email: identifier, password,
         options: { data: {
           username: $("username").value.trim(),
           display_name: $("displayName").value.trim(),
@@ -916,18 +1022,29 @@ async function handleAuth(event) {
       }
       state.user = data.user;
     } else {
-      const { data, error } = await supabase.auth.signInWithPassword(
-        { email, password });
-      if (error) throw error;
-      state.user = data.user;
+      const id = classifyIdentifier(identifier);
+      if (id.kind === "username") {
+        if (!id.valid) throw new Error("Invalid login credentials");
+        state.user = await loginWithUsername(id.value, password);
+      } else {
+        const { data, error } = await supabase.auth.signInWithPassword(
+          { email: id.value, password });
+        if (error) throw error;
+        state.user = data.user;
+      }
     }
     await refresh();
   } catch (e) { say("authMessage", e.message, true); }
 }
 
 async function handleForgotPassword() {
-  const email = $("email").value.trim();
-  if (!email) return say("authMessage", "Enter your email first, then tap Forgot password.", true);
+  const id = classifyIdentifier($("email").value);
+  if (id.kind !== "email") {
+    return say("authMessage",
+      "Password reset works by email — enter your email address " +
+      "(not your username), then tap Forgot password.", true);
+  }
+  const email = id.value;
   if (!isLive) {
     return say("authMessage",
       "Demo mode has no real accounts or email. Once Supabase is connected, " +
@@ -1053,6 +1170,7 @@ function wire() {
     if (importPlan) renderImportPreview();
   });
   $("importBtn").addEventListener("click", runImport);
+  $("importReplaceConfirm").addEventListener("change", updateImportGate);
 
   $("userSearchBtn").addEventListener("click", async () => {
     try {
@@ -1063,8 +1181,14 @@ function wire() {
             <button type="button" data-recipient="${u.id}">Connect…</button></li>`).join("")
         : `<li class="muted">Nobody found. They need “findable by relatives” on.</li>`;
       document.querySelectorAll("[data-recipient]").forEach((b) =>
-        b.addEventListener("click", () => {
+        b.addEventListener("click", async () => {
           state.recipient = users.find((u) => u.id === b.dataset.recipient);
+          const mine = ownTree();
+          const persons = mine ? await personsOfTree(mine.id).catch(() => []) : [];
+          $("myPersona").innerHTML = persons.length
+            ? persons.map((p) =>
+                `<option value="${p.id}">${esc(fullName(p))}</option>`).join("")
+            : `<option value="">Add a person to your tree first</option>`;
           $("recipientName").textContent =
             `${state.recipient.display_name} (@${state.recipient.username})`;
           $("sendRequestForm").hidden = false;

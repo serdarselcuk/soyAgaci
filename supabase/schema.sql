@@ -263,7 +263,9 @@ create unique index if not exists tree_connections_one_active
   where status = 'active';
 
 -- Indexes for the queries the UI makes.
-create index if not exists family_trees_owner_idx    on public.family_trees (owner_id);
+-- One OWNED tree per user (shared memberships are unaffected).
+create unique index if not exists family_trees_one_per_owner_idx
+  on public.family_trees (owner_id);
 create index if not exists tree_members_user_idx     on public.tree_members (user_id);
 create index if not exists persons_tree_idx          on public.persons (tree_id);
 create index if not exists persons_linked_user_idx   on public.persons (linked_user_id);
@@ -553,9 +555,18 @@ begin
     raise exception 'You must be signed in';
   end if;
 
-  insert into public.family_trees (owner_id, name, description)
-  values (auth.uid(), trim(p_name), coalesce(p_description, ''))
-  returning * into v_tree;
+  if exists (select 1 from public.family_trees t
+              where t.owner_id = auth.uid()) then
+    raise exception 'You already have a family tree — each user has one tree. Importing again replaces it.';
+  end if;
+
+  begin
+    insert into public.family_trees (owner_id, name, description)
+    values (auth.uid(), trim(p_name), coalesce(p_description, ''))
+    returning * into v_tree;
+  exception when unique_violation then
+    raise exception 'You already have a family tree — each user has one tree. Importing again replaces it.';
+  end;
 
   if nullif(trim(coalesce(p_root_first_name, '')), '') is not null then
     insert into public.persons

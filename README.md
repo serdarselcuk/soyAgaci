@@ -1,6 +1,6 @@
 # Soy Ağacı — Family Tree online
 
-A multi-user family tree: anyone can create a login, build their own tree,
+A multi-user family tree: anyone can create a login, build their own tree (one tree per user),
 and connect it to another user's tree through a persona in each tree.
 
 ## How the connection flow works
@@ -19,10 +19,16 @@ and connect it to another user's tree through a persona in each tree.
 ## Security model
 
 - Logins/passwords are handled only by **Supabase Auth** (`auth.users`).
-  No password column exists in our tables. Users log back in with
-  email + password (sessions persist and refresh automatically), confirm
-  their email on signup, and can reset a forgotten password via an
-  emailed one-time link ("Forgot password?" on the login screen).
+  No password column exists in our tables. Users log in with
+  **email or username + password**: email goes straight to Supabase Auth;
+  username goes through the `login` Edge Function
+  (`supabase/functions/login/`), which resolves username → email
+  server-side with the service role and returns only session tokens —
+  the email is never exposed to the browser, and unknown username /
+  wrong password return the same generic error. Sessions persist and
+  refresh automatically; email is confirmed on signup, and a forgotten
+  password is reset via an emailed one-time link (enter your email,
+  not username, for "Forgot password?").
 - Every table has **Row Level Security**: users see/edit only trees they
   own or are members of. Only a tree owner can offer it in a connection
   request; only the recipient can accept and choose their side
@@ -59,7 +65,7 @@ connection request so the accept flow can be tried end to end.
 | Table | Purpose |
 |---|---|
 | `profiles` | Public user data (username, display name, discoverable flag), 1:1 with `auth.users` |
-| `family_trees` | One tree per owner (a user can have several); `private`/`shared`/`public` |
+| `family_trees` | **One owned tree per user** (unique index on `owner_id`); `private`/`shared`/`public`. Trees shared with you don't count |
 | `tree_members` | Who can view/edit a tree (`owner`/`editor`/`viewer`) |
 | `persons` | Personas in a tree (name, birth/death, place, phone, email, photo, legacy `Nesil`/Excel id) |
 | `parent_child` | Parent → child links within a tree (cycle-checked) |
@@ -78,20 +84,22 @@ instead of text fields.
    archive repo (`soyAgaci-private-archive`) to your computer. Keep them
    off the public repo — the sheet contains birth dates, emails and photos.
 2. Log in on the site and open the **Import** tab.
-3. Choose a name for the new tree (default “Imported family tree”), select
+3. Choose a name for your tree (default “Imported family tree”), select
    `aileAgaci.xlsx`, and optionally select the photo files from `resimler/`.
 4. Check the preview: rows, people to create, parents/spouses matched to a
    row vs created, ambiguous namesakes, and date warnings. Nothing is
-   written until you click **Import into new tree**.
-5. The import always creates a **brand-new tree**; it never merges into an
-   existing one. Parents/spouses named in the sheet who have no row of
+   written until you click **Import as my tree**.
+5. Each user has **one tree**. If you already have one, the preview warns
+   and you must tick “Replace my existing tree…” — the old tree is then
+   deleted and the import becomes your tree. It never merges. Parents/spouses named in the sheet who have no row of
    their own are created as people (siblings share them), year-only /
    unknown / unreadable dates are preserved in each person's notes, and
    photos upload to the private `person-photos` bucket matched by the
    `Fotograf` filename.
-6. If anything fails midway, the report says exactly how far it got; the
+6. If anything fails midway, the report says exactly how far it got
+   (including if your old tree was already deleted for a replace); the
    partial tree can be deleted from that same report and the import
-   retried (a retry creates another new tree, so nothing duplicates).
+   retried.
 
 Demo mode can preview an import but cannot write it — importing needs a
 real, logged-in account.
@@ -104,6 +112,31 @@ real, logged-in account.
   (no DOM/Supabase), unit-tested in `tests/importer.test.mjs`
   (`node --test tests/importer.test.mjs`)
 - `config.js` — Supabase URL + publishable key
+- `identifier.js` — email-vs-username login classification (unit-tested)
+- `supabase/one-tree-per-user.sql` — migration for existing databases
+- `supabase/functions/login/index.ts` — username-login Edge Function
 - `supabase/schema.sql` — the full database: tables, RLS policies,
   triggers, RPCs (`create_family_tree`, `accept_connection_request`,
   `revoke_tree_connection`), private photo bucket
+
+## One tree per user + username login: deploy steps
+
+For an existing database (fresh installs get both from `schema.sql` /
+the function folder):
+
+1. **One tree per user** — Supabase **SQL Editor** → run
+   [`supabase/one-tree-per-user.sql`](supabase/one-tree-per-user.sql).
+   If it errors because a user owns several trees, delete the extras
+   first, then run it again.
+2. **Username login** — deploy the Edge Function:
+   - Dashboard: **Edge Functions → Deploy a new function**, name it
+     exactly `login`, paste
+     [`supabase/functions/login/index.ts`](supabase/functions/login/index.ts),
+     deploy, then open the function's settings and turn **OFF**
+     "Verify JWT" / "Enforce JWT verification" (callers are logged out).
+   - Or CLI: `supabase functions deploy login --no-verify-jwt`
+   - No secrets to set: `SUPABASE_URL`, `SUPABASE_ANON_KEY` and
+     `SUPABASE_SERVICE_ROLE_KEY` are provided by the runtime. Never copy
+     the service-role key into this repo or the browser.
+   - Until the function is deployed, email login keeps working and
+     username login shows "not enabled yet — use your email".
