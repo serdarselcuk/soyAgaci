@@ -86,111 +86,200 @@ export function ancestorsOf(id, graph) {
   return chain;
 }
 
-const UNIT = 2.3;        // horizontal space per person
+const UNIT = 2.2;        // horizontal space per person
 const SPOUSE_DX = 1.55;  // spouse offset from the main person
 const LEVEL_DY = 3.4;    // vertical drop per generation
 
-// Visible set: roots + their spouses; children appear when a parent is in
-// `expanded`; spouses of visible people are always visible. Disconnected
-// branches (orphans not under the root) become extra roots so nobody is
-// unreachable. Layout: tidy subtree widths, generation = Y, siblings
-// spread on X, branches drift on Z for depth. Deterministic.
-export function computeLayout({ persons, parentChild, partnerships,
-                                rootId = null, expanded = new Set() }) {
-  const graph = buildGraph(persons, parentChild, partnerships);
-  const expandedSet = expanded instanceof Set ? expanded : new Set(expanded);
-  const root = pickRoot(persons, graph, rootId);
-  const positions = new Map();
-  const visible = new Set();
-  const depthOf = new Map();
-  if (!root) return { graph, root, positions, visible, depthOf,
-                       hiddenChildCounts: new Map(), roots: [] };
+// The person in this tree linked to a login account ("this is me"), if any.
+export function linkedPerson(persons, userId) {
+  if (!userId) return null;
+  return (persons || []).find((p) => p.linked_user_id === userId) || null;
+}
 
-  // --- visibility ---------------------------------------------------------
-  const queue = [];
-  const show = (id, depth) => {
-    if (visible.has(id)) {
-      if (depth < depthOf.get(id)) depthOf.set(id, depth);
-      return;
-    }
-    visible.add(id);
-    depthOf.set(id, depth);
-    queue.push(id);
+// Starting neighbourhood around a focus person. With parents included
+// (the "me" view): focus + spouse(s) + parents + siblings + children.
+// Without (root view): focus + spouse(s) + children only.
+export function initialExpansion(focusId, { includeParents = false } = {}) {
+  return {
+    expandedChildren: new Set(focusId ? [focusId] : []),
+    expandedParents: new Set(focusId && includeParents ? [focusId] : []),
   };
-  show(root, 0);
+}
+
+// Expansion sets that reveal `targetId` from `focusId` by walking the
+// family graph (parent/child/spouse). Returns null when disconnected.
+export function revealExpansion(focusId, targetId, graph,
+                                expandedChildren = new Set(),
+                                expandedParents = new Set()) {
+  const children = new Set(expandedChildren);
+  const parents = new Set(expandedParents);
+  if (!focusId || !targetId || !graph.byId.has(focusId) ||
+      !graph.byId.has(targetId)) return null;
+  if (focusId === targetId) {
+    return { expandedChildren: children, expandedParents: parents, path: [focusId] };
+  }
+  // BFS over typed edges so we know which toggle each step needs.
+  const prev = new Map([[focusId, null]]);
+  const queue = [focusId];
   while (queue.length) {
     const id = queue.shift();
-    const depth = depthOf.get(id);
-    for (const spouse of graph.spousesOf.get(id) || []) show(spouse, depth);
-    if (expandedSet.has(id)) {
-      for (const child of graph.childrenOf.get(id) || []) show(child, depth + 1);
+    const edges = [
+      ...(graph.spousesOf.get(id) || []).map((to) => ({ to, kind: "spouse" })),
+      ...(graph.childrenOf.get(id) || []).map((to) => ({ to, kind: "child" })),
+      ...(graph.parentsOf.get(id) || []).map((to) => ({ to, kind: "parent" })),
+    ];
+    for (const edge of edges) {
+      if (prev.has(edge.to)) continue;
+      prev.set(edge.to, { from: id, kind: edge.kind });
+      if (edge.to === targetId) queue.length = 0;
+      else queue.push(edge.to);
     }
   }
-  // Extra roots for branches disconnected from the main root (only their
-  // top person + spouse until expanded, same rule as the main root).
-  const roots = [root];
-  const orphanTops = persons
-    .filter((p) => !visible.has(p.id) &&
-      !(graph.parentsOf.get(p.id) || []).length &&
-      // A parentless spouse of someone in the main tree (e.g. Mum) is not
-      // a separate root — she appears when her partner does.
-      !(graph.spousesOf.get(p.id) || []).some((s) =>
-        visible.has(s) || (graph.parentsOf.get(s) || []).length))
-    .sort(byBirthThenName);
-  for (const top of orphanTops) {
-    if (visible.has(top.id)) continue;
-    roots.push(top.id);
-    show(top.id, 0);
+  if (!prev.has(targetId)) return null;
+  const path = [];
+  let cur = targetId;
+  while (cur) {
+    path.unshift(cur);
+    const step = prev.get(cur);
+    if (!step) break;
+    if (step.kind === "child") children.add(step.from);
+    if (step.kind === "parent") parents.add(step.from);
+    cur = step.from;
+  }
+  return { expandedChildren: children, expandedParents: parents, path };
+}
+
+// Visible set grows outward from ONE focus person (me, else the root):
+// spouses of visible people always show; children show when their parent
+// is in `expandedChildren`; parents (and therefore siblings) show when a
+// person is in `expandedParents`. Disconnected branches are NOT laid out
+// at all until expandAll — that is what used to stretch the scene into a
+// long diagonal queue of extra roots. Layout: tidy subtree widths over
+// the visible set only, generation = Y (parents above focus, children
+// below), siblings spread on X, modest non-cumulative Z per branch.
+export function computeLayout({ persons, parentChild, partnerships,
+                                rootId = null, focusId = null,
+                                expanded = new Set(),
+                                expandedChildren = null,
+                                expandedParents = new Set(),
+                                expandAll = false }) {
+  const graph = buildGraph(persons, parentChild, partnerships);
+  const childrenSet = new Set(expandedChildren ?? expanded ?? []);
+  const parentsSet = new Set(expandedParents ?? []);
+  const root = pickRoot(persons, graph, rootId);
+  const focus = (focusId && graph.byId.has(focusId)) ? focusId : root;
+  const positions = new Map();
+  const visible = new Set();
+  if (!focus) return { graph, root, focus, positions, visible,
+                       depthOf: new Map(), generationOf: new Map(),
+                       hiddenChildCounts: new Map(),
+                       hiddenParentCounts: new Map(), roots: [] };
+
+  // --- visibility ---------------------------------------------------------
+  if (expandAll) {
+    for (const p of persons) visible.add(p.id);
+  } else {
+    const queue = [focus];
+    visible.add(focus);
     while (queue.length) {
       const id = queue.shift();
-      const depth = depthOf.get(id);
-      for (const spouse of graph.spousesOf.get(id) || []) show(spouse, depth);
-      if (expandedSet.has(id)) {
-        for (const child of graph.childrenOf.get(id) || []) show(child, depth + 1);
+      const show = (other) => {
+        if (!visible.has(other)) { visible.add(other); queue.push(other); }
+      };
+      for (const spouse of graph.spousesOf.get(id) || []) show(spouse);
+      if (childrenSet.has(id)) {
+        for (const child of graph.childrenOf.get(id) || []) show(child);
       }
-    }
-  }
-  // Anyone still hidden only because every ancestor is collapsed is fine;
-  // anyone hidden with no visible ancestor chain at all (cycle-only data)
-  // gets shown as its own root rather than vanishing.
-  for (const p of persons) {
-    if (visible.has(p.id)) continue;
-    const chain = ancestorsOf(p.id, graph);
-    const spouseChain = (graph.spousesOf.get(p.id) || [])
-      .flatMap((s) => [s, ...ancestorsOf(s, graph)]);
-    if (!chain.some((a) => visible.has(a)) &&
-        !spouseChain.some((a) => visible.has(a))) {
-      roots.push(p.id);
-      show(p.id, 0);
-      while (queue.length) {
-        const id = queue.shift();
-        const depth = depthOf.get(id);
-        for (const spouse of graph.spousesOf.get(id) || []) show(spouse, depth);
-        if (expandedSet.has(id)) {
-          for (const child of graph.childrenOf.get(id) || []) show(child, depth + 1);
+      if (parentsSet.has(id)) {
+        for (const parent of graph.parentsOf.get(id) || []) {
+          show(parent);
+          // Showing parents also shows siblings.
+          for (const sibling of graph.childrenOf.get(parent) || []) {
+            show(sibling);
+          }
         }
       }
     }
   }
 
+  // --- generations relative to focus (parents -1, children +1) ------------
+  const generationOf = new Map([[focus, 0]]);
+  {
+    const queue = [focus];
+    while (queue.length) {
+      const id = queue.shift();
+      const gen = generationOf.get(id);
+      const visit = (other, g) => {
+        if (!generationOf.has(other)) {
+          generationOf.set(other, g);
+          queue.push(other);
+        }
+      };
+      for (const s of graph.spousesOf.get(id) || []) visit(s, gen);
+      for (const c of graph.childrenOf.get(id) || []) visit(c, gen + 1);
+      for (const p of graph.parentsOf.get(id) || []) visit(p, gen - 1);
+    }
+    // Disconnected people (expandAll) get generation from their own
+    // ancestor depth so their cluster still layers sensibly.
+    for (const p of persons) {
+      if (!generationOf.has(p.id)) {
+        generationOf.set(p.id, ancestorsOf(p.id, graph).length);
+      }
+    }
+  }
+  const depthOf = generationOf; // signed depth relative to focus
+
   const hiddenChildCounts = new Map();
+  const hiddenParentCounts = new Map();
   for (const id of visible) {
-    const hidden = (graph.childrenOf.get(id) || [])
+    const hiddenKids = (graph.childrenOf.get(id) || [])
       .filter((c) => !visible.has(c)).length;
-    if (hidden) hiddenChildCounts.set(id, hidden);
+    if (hiddenKids) hiddenChildCounts.set(id, hiddenKids);
+    const hiddenParents = (graph.parentsOf.get(id) || [])
+      .filter((p) => !visible.has(p)).length;
+    if (hiddenParents) hiddenParentCounts.set(id, hiddenParents);
   }
 
-  // --- tidy layout ---------------------------------------------------------
-  // Each visible child hangs under ONE primary parent (the visible parent
-  // closest to a root) so subtrees don't double-draw. Spouses ride along
-  // in the main person's unit, side by side.
+  // --- tidy layout over the visible set only -------------------------------
+  // Each visible child hangs under ONE primary parent. A spouse with no
+  // visible parents rides beside their anchored partner; when neither
+  // partner is anchored, the focus (else the first by id) anchors.
+  const visibleParents = (id) =>
+    (graph.parentsOf.get(id) || []).filter((p) => visible.has(p));
   const primaryParent = new Map();
   for (const id of visible) {
-    const parents = (graph.parentsOf.get(id) || []).filter((p) => visible.has(p));
+    const parents = visibleParents(id);
     if (parents.length) {
-      parents.sort((a, b) => (depthOf.get(a) - depthOf.get(b)) ||
+      parents.sort((a, b) =>
+        ((generationOf.get(a) ?? 0) - (generationOf.get(b) ?? 0)) ||
         String(a).localeCompare(String(b)));
       primaryParent.set(id, parents[0]);
+    }
+  }
+  const ridingSpouses = new Map();
+  const isRider = new Set();
+  const paired = new Set();
+  for (const id of visible) {
+    for (const spouse of graph.spousesOf.get(id) || []) {
+      if (!visible.has(spouse)) continue;
+      const key = [id, spouse].sort().join("|");
+      if (paired.has(key)) continue;
+      paired.add(key);
+      const aAnchored = primaryParent.has(id);
+      const bAnchored = primaryParent.has(spouse);
+      let anchor = null, rider = null;
+      if (aAnchored && !bAnchored) { anchor = id; rider = spouse; }
+      else if (bAnchored && !aAnchored) { anchor = spouse; rider = id; }
+      else if (!aAnchored && !bAnchored) {
+        anchor = id === focus ? id : spouse === focus ? spouse
+          : [id, spouse].sort()[0];
+        rider = anchor === id ? spouse : id;
+      }
+      if (anchor && rider && !isRider.has(rider)) {
+        if (!ridingSpouses.has(anchor)) ridingSpouses.set(anchor, []);
+        ridingSpouses.get(anchor).push(rider);
+        isRider.add(rider);
+      }
     }
   }
   const treeChildren = new Map([...visible].map((id) => [id, []]));
@@ -200,78 +289,95 @@ export function computeLayout({ persons, parentChild, partnerships,
   for (const ids of treeChildren.values()) {
     ids.sort((a, b) => byBirthThenName(graph.byId.get(a), graph.byId.get(b)));
   }
-  // A spouse who is also a primary-tree node elsewhere (married into the
-  // family but with own parents shown) keeps their own slot; only spouses
-  // without a primary parent ride in the unit.
-  const ridingSpouses = new Map();
-  const isRider = new Set();
-  for (const id of visible) {
-    if (primaryParent.has(id) && !roots.includes(id)) continue;
-    const riders = (graph.spousesOf.get(id) || [])
-      .filter((s) => visible.has(s) && !primaryParent.has(s) && s !== id);
-    if (riders.length) {
-      ridingSpouses.set(id, riders);
-      riders.forEach((r) => isRider.add(r));
+  // Children of a unit = main person's + riding spouses', de-duplicated.
+  const unitKids = (id) => {
+    const kids = [];
+    for (const member of [id, ...(ridingSpouses.get(id) || [])]) {
+      for (const child of treeChildren.get(member) || []) {
+        if (!isRider.has(child) && !kids.includes(child)) kids.push(child);
+      }
     }
-  }
+    return kids.sort((a, b) =>
+      byBirthThenName(graph.byId.get(a), graph.byId.get(b)));
+  };
 
   const widthMemo = new Map();
-  const subtreeWidth = (id, seen) => {
+  const subtreeWidth = (id, seen = new Set()) => {
     if (widthMemo.has(id)) return widthMemo.get(id);
     if (seen.has(id)) return UNIT; // cycle guard
     seen.add(id);
     const unitWidth = UNIT + (ridingSpouses.get(id)?.length || 0) * SPOUSE_DX;
-    const kids = (treeChildren.get(id) || []).filter((c) => !isRider.has(c));
-    const kidsWidth = kids.reduce((sum, c) => sum + subtreeWidth(c, seen), 0);
+    const kidsWidth = unitKids(id)
+      .reduce((sum, c) => sum + subtreeWidth(c, seen), 0);
     const width = Math.max(unitWidth, kidsWidth);
     widthMemo.set(id, width);
     return width;
   };
 
-  const place = (id, centerX, z, seen) => {
+  const place = (id, centerX, seen) => {
     if (positions.has(id) || seen.has(id)) return;
     seen.add(id);
-    const depth = depthOf.get(id) || 0;
+    const gen = generationOf.get(id) || 0;
     const riders = ridingSpouses.get(id) || [];
     const mainX = centerX - (riders.length * SPOUSE_DX) / 2;
-    positions.set(id, { x: mainX, y: -depth * LEVEL_DY, z, depth });
+    positions.set(id, { x: mainX, y: -gen * LEVEL_DY, z: 0, depth: gen });
     riders.forEach((spouse, i) => {
       positions.set(spouse, {
-        x: mainX + SPOUSE_DX * (i + 1), y: -depth * LEVEL_DY, z, depth,
+        x: mainX + SPOUSE_DX * (i + 1), y: -gen * LEVEL_DY, z: 0, depth: gen,
       });
     });
-    const kids = (treeChildren.get(id) || []).filter((c) => !isRider.has(c));
+    const kids = unitKids(id);
     if (!kids.length) return;
-    const total = kids.reduce((sum, c) => sum + subtreeWidth(c, new Set()), 0);
+    const total = kids.reduce((sum, c) => sum + subtreeWidth(c), 0);
     let cursor = centerX - total / 2;
     kids.forEach((child, i) => {
-      const w = subtreeWidth(child, new Set());
-      const branchZ = z + (i - (kids.length - 1) / 2) * 0.85;
-      place(child, cursor + w / 2, Math.max(-14, Math.min(14, branchZ)), seen);
+      const w = subtreeWidth(child);
+      place(child, cursor + w / 2, seen);
+      // Modest, non-cumulative depth so branches don't march diagonally.
+      const pos = positions.get(child);
+      if (pos) pos.z = ((i + Math.abs(gen)) % 3 - 1) * 0.65;
       cursor += w;
     });
   };
 
-  let clusterX = 0;
+  // Layout roots: visible, no primary parent, not riding as a spouse.
+  // The cluster containing the focus goes first; clusters are centred
+  // around x=0 instead of queueing off to the right.
+  let roots = [...visible]
+    .filter((id) => !primaryParent.has(id) && !isRider.has(id))
+    .sort((a, b) => byBirthThenName(graph.byId.get(a), graph.byId.get(b)));
+  if (!roots.length && visible.size) roots = [focus];
+  const focusRoot = roots.find((r) => r === focus ||
+    (ridingSpouses.get(r) || []).includes(focus) ||
+    ancestorsOf(focus, graph).includes(r));
+  if (focusRoot) roots = [focusRoot, ...roots.filter((r) => r !== focusRoot)];
+
+  const GAP = UNIT * 1.6;
+  const totalWidth = roots.reduce((sum, r) => sum + subtreeWidth(r), 0) +
+    GAP * Math.max(0, roots.length - 1);
+  let cursor = -totalWidth / 2;
   for (const r of roots) {
     if (positions.has(r)) continue;
-    const w = subtreeWidth(r, new Set());
-    place(r, clusterX + w / 2, 0, new Set());
-    clusterX += w + UNIT * 2;
+    const w = subtreeWidth(r);
+    place(r, cursor + w / 2, new Set());
+    cursor += w + GAP;
   }
-  // Safety net: any visible person the tidy pass missed (odd cycles /
-  // spouse-only links) gets a slot on their generation row.
+  // Safety net: visible people the tidy pass missed (odd cycles /
+  // spouse-only links) slot near the centre on their generation row.
   let stray = 0;
   for (const id of visible) {
     if (!positions.has(id)) {
-      const depth = depthOf.get(id) || 0;
-      positions.set(id, { x: clusterX + stray * UNIT, y: -depth * LEVEL_DY,
-                          z: -6, depth });
+      const gen = generationOf.get(id) || 0;
       stray++;
+      positions.set(id, {
+        x: (stray % 2 ? 1 : -1) * Math.ceil(stray / 2) * UNIT,
+        y: -gen * LEVEL_DY, z: -4, depth: gen,
+      });
     }
   }
 
-  return { graph, root, roots, positions, visible, depthOf, hiddenChildCounts };
+  return { graph, root, focus, roots, positions, visible, depthOf,
+           generationOf, hiddenChildCounts, hiddenParentCounts };
 }
 
 // ---------------------------------------------------------------------------
@@ -346,8 +452,8 @@ export async function createTree3D(container, { onPersonClick } = {}) {
   let camAnim = null;        // {fromPos,toPos,fromTarget,toTarget,t}
   const textureCache = new Map(); // personId+url -> Promise<THREE.Texture>
 
-  function discTexture(person, photoUrl) {
-    const key = `${person.id}|${photoUrl || ""}`;
+  function discTexture(person, photoUrl, isMe = false) {
+    const key = `${person.id}|${photoUrl || ""}|${isMe ? "me" : ""}`;
     if (textureCache.has(key)) return textureCache.get(key);
     const promise = new Promise((resolve) => {
       const size = 256;
@@ -355,11 +461,19 @@ export async function createTree3D(container, { onPersonClick } = {}) {
       canvas.width = canvas.height = size;
       const ctx = canvas.getContext("2d");
       const finish = () => {
-        // Gold-green ring + soft glow edge
+        if (isMe) {
+          // Bright double ring so "you" is unmistakable in space.
+          ctx.beginPath();
+          ctx.arc(size / 2, size / 2, size / 2 - 3, 0, Math.PI * 2);
+          ctx.lineWidth = 7;
+          ctx.strokeStyle = "#ffffff";
+          ctx.stroke();
+        }
         ctx.beginPath();
-        ctx.arc(size / 2, size / 2, size / 2 - 7, 0, Math.PI * 2);
-        ctx.lineWidth = 10;
-        ctx.strokeStyle = "#d9a441";
+        ctx.arc(size / 2, size / 2, size / 2 - (isMe ? 13 : 7),
+                0, Math.PI * 2);
+        ctx.lineWidth = isMe ? 13 : 10;
+        ctx.strokeStyle = isMe ? "#ffd76a" : "#d9a441";
         ctx.stroke();
         const tex = new THREE.CanvasTexture(canvas);
         tex.colorSpace = THREE.SRGBColorSpace;
@@ -426,7 +540,7 @@ export async function createTree3D(container, { onPersonClick } = {}) {
     return tex;
   }
 
-  function badgeTexture(n) {
+  function badgeTexture(text) {
     const size = 128;
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = size;
@@ -439,10 +553,10 @@ export async function createTree3D(container, { onPersonClick } = {}) {
     ctx.strokeStyle = "#070b16";
     ctx.stroke();
     ctx.fillStyle = "#1c1503";
-    ctx.font = "700 52px system-ui, sans-serif";
+    ctx.font = `700 ${text.length > 3 ? 40 : 52}px system-ui, sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(`+${n}`, size / 2, size / 2 + 2);
+    ctx.fillText(text, size / 2, size / 2 + 2);
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     return tex;
@@ -487,13 +601,17 @@ export async function createTree3D(container, { onPersonClick } = {}) {
   }
 
   async function setData({ persons, parentChild, partnerships, rootId,
-                           expanded, photoUrlFor }) {
+                           focusId = null, meId = null, expanded,
+                           expandedChildren, expandedParents,
+                           expandAll = false, photoUrlFor }) {
     layout = computeLayout({ persons, parentChild, partnerships,
-                             rootId, expanded });
+                             rootId, focusId, expanded, expandedChildren,
+                             expandedParents, expandAll });
+    layout.meId = meId;
     disposeGroup();
     group = new THREE.Group();
     scene.add(group);
-    const { positions, visible, hiddenChildCounts, graph } = layout;
+    const { positions, visible, hiddenChildCounts, hiddenParentCounts, graph } = layout;
     const years = (p) => {
       const b = p.birth_date?.slice(0, 4), d = p.death_date?.slice(0, 4);
       return b || d ? `${b || "?"} – ${d || ""}` : "";
@@ -522,12 +640,14 @@ export async function createTree3D(container, { onPersonClick } = {}) {
       const pos = positions.get(id);
       if (!person || !pos) continue;
       jobs.push((async () => {
-        const tex = await discTexture(person, photoUrlFor?.(person) || null);
+        const isMe = id === meId;
+        const tex = await discTexture(person, photoUrlFor?.(person) || null,
+                                      isMe);
         if (destroyed || !group) return;
         const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
           map: tex, transparent: true, depthWrite: false,
         }));
-        const scale = pos.depth === 0 ? 2.5 : 2.05;
+        const scale = isMe ? 2.95 : id === layout.focus ? 2.5 : 2.05;
         sprite.scale.set(scale, scale, 1);
         sprite.position.set(pos.x, pos.y, pos.z);
         sprite.userData.personId = id;
@@ -537,23 +657,36 @@ export async function createTree3D(container, { onPersonClick } = {}) {
         const label = new THREE.Sprite(new THREE.SpriteMaterial({
           map: labelTexture(
             `${person.first_name || ""} ${person.last_name || ""}`.trim(),
-            years(person)),
+            isMe ? `★ You${years(person) ? ` · ${years(person)}` : ""}`
+                 : years(person)),
           transparent: true, depthWrite: false,
         }));
         label.userData.ownTexture = true;
-        label.scale.set(3.4, years(person) ? 1.0 : 0.7, 1);
+        label.scale.set(3.4, (years(person) || isMe) ? 1.0 : 0.7, 1);
         label.position.set(pos.x, pos.y - scale / 2 - 0.55, pos.z);
         group.add(label);
 
         const hidden = hiddenChildCounts.get(id);
         if (hidden) {
           const badge = new THREE.Sprite(new THREE.SpriteMaterial({
-            map: badgeTexture(hidden), transparent: true, depthWrite: false,
+            map: badgeTexture(`+${hidden}`), transparent: true, depthWrite: false,
           }));
           badge.userData.ownTexture = true;
           badge.scale.set(0.85, 0.85, 1);
           badge.position.set(pos.x + scale / 2 - 0.15,
                              pos.y - scale / 2 + 0.15, pos.z + 0.1);
+          group.add(badge);
+        }
+        const hiddenParents = hiddenParentCounts.get(id);
+        if (hiddenParents) {
+          const badge = new THREE.Sprite(new THREE.SpriteMaterial({
+            map: badgeTexture(`↑${hiddenParents}`),
+            transparent: true, depthWrite: false,
+          }));
+          badge.userData.ownTexture = true;
+          badge.scale.set(0.85, 0.85, 1);
+          badge.position.set(pos.x + scale / 2 - 0.15,
+                             pos.y + scale / 2 - 0.15, pos.z + 0.1);
           group.add(badge);
         }
       })());
@@ -583,18 +716,20 @@ export async function createTree3D(container, { onPersonClick } = {}) {
 
   function resetView() {
     if (!layout?.positions.size) return;
+    const centreId = layout.meId || layout.focus || layout.root;
+    const centre = layout.positions.get(centreId) ||
+      [...layout.positions.values()][0];
+    const target = new THREE.Vector3(centre.x, centre.y, centre.z);
     const pts = [...layout.positions.values()];
-    const cx = pts.reduce((s, p) => s + p.x, 0) / pts.length;
-    const cy = pts.reduce((s, p) => s + p.y, 0) / pts.length;
-    const rootPos = layout.positions.get(layout.root);
-    const target = rootPos
-      ? new THREE.Vector3(rootPos.x, rootPos.y - 3, rootPos.z)
-      : new THREE.Vector3(cx, cy, 0);
-    const spread = Math.max(...pts.map((p) => Math.abs(p.x - cx)), 8);
+    const spreadX = Math.max(...pts.map((p) => Math.abs(p.x - centre.x)), 6);
+    const spreadY = Math.max(...pts.map((p) => Math.abs(p.y - centre.y)), 4);
+    // Frame the neighbourhood, but never zoom out to fit a whole
+    // expanded tree into a distant queue — cap the distance.
+    const distance = Math.min(46, Math.max(24,
+      spreadX * 1.25 + 12, spreadY * 2.2 + 14));
     camAnim = {
       fromPos: camera.position.clone(),
-      toPos: target.clone().add(new THREE.Vector3(
-        0, 4, Math.min(90, Math.max(26, spread * 1.15)))),
+      toPos: target.clone().add(new THREE.Vector3(0, 3.5, distance)),
       fromTarget: controls.target.clone(),
       toTarget: target,
       t: 0,

@@ -109,23 +109,42 @@ real, logged-in account.
 The **Tree** tab shows your family in 3D space: each person is a glowing
 photo disc (or initials when they have no photo) with their name, parents
 link down to children, and spouses sit side by side with a gold dashed
-link. It starts at the tree root with two generations open; a gold
-**+N** badge means N children are hidden.
+link.
+
+**Link yourself first.** If no person in your tree is linked to your
+login, the Tree tab asks *"Which person are you?"* — search your name
+and click **This is me** (you can change it later from the banner or
+anyone's Details panel; importing prompts you to pick yourself). The
+space view then **starts from you** (★, larger, white/gold ring):
+you, your spouse, parents, siblings and children — not the whole tree
+in a queue. Until you link yourself it starts from the tree root the
+same way. Disconnected branches only appear with **Expand all**.
 
 - **Drag** to orbit, **scroll / pinch** to zoom, right-drag to pan.
-- **Click a person** → two options: **Show/Hide children** or
-  **Details** (big photo, dates, places, parents/spouse/children —
-  click a relative there to fly to them).
-- **Find a person** search flies the camera to them, opening their
-  ancestor chain. **Expand all / Collapse / Reset view** are in the
-  toolbar.
-- Photos come from the private `person-photos` bucket via short-lived
-  signed URLs, refreshed each time the tree loads. If the import report
-  said photos were uploaded, they appear automatically — no re-import
-  needed. If it said "Photos: none selected", re-import with the
-  `resimler/` files selected to add them.
+- **Click a person** → **Show/Hide children**, **Show/Hide parents**
+  (when they have hidden parents — showing parents also shows
+  siblings, which is how you walk up to ancestors), or **Details**
+  (big photo, dates, places, parents/spouse/children — click a
+  relative there to fly to them). Gold **+N** = hidden children,
+  **↑N** = hidden parents.
+- **★ Center on me** returns to your neighbourhood; **My family**
+  collapses back to it; **Expand all** shows everyone (camera stays
+  centred on you rather than zooming out to fit the whole tree);
+  **Find a person** search reveals the path to them and flies there.
+- The hint line reports `X people · Y with photos`. Photos come from
+  the private `person-photos` bucket via short-lived signed URLs,
+  refreshed each time the tree loads. `Y = 0` means no photos were
+  imported — re-import (replace) selecting the `resimler/` files.
+  If photos are recorded but cannot load, the tab says so instead of
+  silently showing initials.
 - If WebGL or the Three.js CDN is unavailable, the tab falls back to
   the plain list view with a notice.
+
+Existing databases: run
+[`supabase/link-me.sql`](supabase/link-me.sql) once in the SQL Editor
+(unique one-linked-person-per-tree index + atomic `set_my_persona`
+RPC). The UI works before that via plain updates allowed by RLS, but
+the migration makes the rule enforceable.
 
 ## Files
 
@@ -139,6 +158,7 @@ link. It starts at the tree root with two generations open; a gold
 - `tree3d.js` — 3D space tree: pure layout/expand-collapse logic
   (unit-tested in `tests/tree3d.test.mjs`) + lazy Three.js renderer
 - `supabase/one-tree-per-user.sql` — migration for existing databases
+- `supabase/link-me.sql` — "this is me" persona-linking migration
 - `supabase/functions/login/index.ts` — username-login Edge Function
 - `supabase/schema.sql` — the full database: tables, RLS policies,
   triggers, RPCs (`create_family_tree`, `accept_connection_request`,

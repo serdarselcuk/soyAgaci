@@ -137,3 +137,14 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .people-list li.person-row { display: flex; align-items: center; gap: .7rem;
   cursor: pointer; }
 .people-list li.person-row:hover { border-color: var(--green-2); }
+
+.me-banner { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap;
+  justify-content: space-between; background: #fdf3d7;
+  border: 1px solid var(--accent); border-radius: var(--radius);
+  padding: .8rem 1rem; margin-bottom: .8rem; }
+.me-banner p { margin: .2rem 0 0; }
+.me-picker { display: flex; gap: .5rem; flex: 1 1 300px; max-width: 480px; }
+.me-picker input { margin-top: 0; }
+.me-picker button { white-space: nowrap; }
+.details-me { display: block; margin: 0 auto .6rem; }
+.you-badge { color: var(--accent); font-weight: 700; }

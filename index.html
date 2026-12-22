@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261221d" />
+  <link rel="stylesheet" href="styles.css?v=20261221e" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -120,6 +120,22 @@
 
       <!-- Tree view: 3D space tree with 2D fallback -->
       <section id="view-tree" class="view">
+        <div id="meBanner" class="me-banner" hidden>
+          <div>
+            <strong id="meBannerTitle">Which person are you?</strong>
+            <p class="muted small" id="meBannerText">Link your login to
+              your person in this tree and the space view will start
+              from you — your parents, spouse and children around you.</p>
+          </div>
+          <div class="me-picker" id="mePicker">
+            <input id="meSearch" list="meSearchList" autocomplete="off"
+                   placeholder="Search your name…" />
+            <datalist id="meSearchList"></datalist>
+            <button id="meSetBtn" class="primary" type="button">This is me</button>
+          </div>
+          <button id="meChangeBtn" class="small" type="button" hidden>
+            Change</button>
+        </div>
         <div class="tree-toolbar">
           <div class="tree-search">
             <input id="treeSearch" list="treeSearchList"
@@ -128,15 +144,17 @@
             <button id="treeSearchBtn" type="button">Find</button>
           </div>
           <div class="row">
+            <button id="treeCenterMe" type="button" class="small">★ Center on me</button>
             <button id="treeExpandAll" type="button" class="small">Expand all</button>
-            <button id="treeCollapseAll" type="button" class="small">Collapse</button>
+            <button id="treeCollapseAll" type="button" class="small">My family</button>
             <button id="treeResetView" type="button" class="small">Reset view</button>
           </div>
         </div>
         <p class="muted small tree-hint">Drag to orbit · scroll or pinch to
-          zoom · click a person for <strong>children</strong> or
-          <strong>details</strong>. A gold <strong>+N</strong> badge means
-          N children are hidden.</p>
+          zoom · click a person for <strong>children</strong>,
+          <strong>parents</strong> or <strong>details</strong>. Gold
+          <strong>+N</strong> = hidden children, <strong>↑N</strong> =
+          hidden parents. <span id="treePhotoMeta"></span></p>
         <div id="treeStage" class="tree-stage"></div>
         <p id="treeNotice" class="message" role="status"></p>
         <div id="treeCanvas" class="tree-canvas" hidden></div>
@@ -259,10 +277,11 @@
     </section>
   </main>
 
-  <!-- Person click menu: children or details -->
+  <!-- Person click menu: children / parents / details -->
   <div id="personMenu" class="person-menu" hidden>
     <div id="personMenuName" class="person-menu-name"></div>
     <button id="personMenuChildren" type="button">Show children</button>
+    <button id="personMenuParents" type="button" hidden>Show parents</button>
     <button id="personMenuDetails" type="button">Details</button>
   </div>
 
@@ -306,7 +325,7 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261221d"></script>
-  <script type="module" src="app.js?v=20261221d"></script>
+  <script src="config.js?v=20261221e"></script>
+  <script type="module" src="app.js?v=20261221e"></script>
 </body>
 </html>

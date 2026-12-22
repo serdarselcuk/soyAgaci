@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildGraph, computeLayout, pickRoot, ancestorsOf }
+import { buildGraph, computeLayout, pickRoot, ancestorsOf, linkedPerson,
+         initialExpansion, revealExpansion }
   from "../tree3d.js";
 
 const person = (id, first, extra = {}) => ({
@@ -99,16 +100,118 @@ test("collapse hides descendants but keeps spouses of visible people", () => {
   assert.ok(collapsed.visible.has("mum"), "dad's spouse stays");
 });
 
-test("orphan branches become extra roots instead of vanishing", () => {
+test("disconnected branches are not laid out until expandAll", () => {
   const persons = [person("a", "A"), person("b", "B"),
                    person("x", "X"), person("y", "Y")];
-  const layout = computeLayout({
-    persons, parentChild: [pc("a", "b"), pc("x", "y")],
-    partnerships: [], rootId: "a", expanded: new Set(["a", "x"]),
-  });
-  assert.equal(layout.visible.size, 4);
-  assert.equal(layout.positions.size, 4);
-  assert.ok(layout.roots.includes("x"));
+  const base = { persons, parentChild: [pc("a", "b"), pc("x", "y")],
+                 partnerships: [], rootId: "a" };
+  const focused = computeLayout({ ...base, expanded: new Set(["a", "x"]) });
+  assert.deepEqual([...focused.visible].sort(), ["a", "b"],
+    "orphan branch must not stretch the focused view");
+  const all = computeLayout({ ...base, expandAll: true });
+  assert.equal(all.visible.size, 4);
+  assert.equal(all.positions.size, 4);
+});
+
+test("me-centred start: me + spouse + parents + siblings + children", () => {
+  const f = family();
+  // Focus on Dad as "me": parents gp/gm, sibling uncle, spouse mum,
+  // children k1/k2 — the whole small family, centred on dad.
+  const init = initialExpansion("dad", { includeParents: true });
+  const layout = computeLayout({ ...f, rootId: "gp", focusId: "dad",
+                                 expandedChildren: init.expandedChildren,
+                                 expandedParents: init.expandedParents });
+  assert.equal(layout.focus, "dad");
+  for (const id of ["dad", "mum", "gp", "gm", "uncle", "k1", "k2"]) {
+    assert.ok(layout.visible.has(id), id);
+  }
+  assert.equal(layout.generationOf.get("dad"), 0);
+  assert.equal(layout.generationOf.get("gp"), -1);
+  assert.equal(layout.generationOf.get("k1"), 1);
+  assert.ok(layout.positions.get("gp").y > layout.positions.get("dad").y,
+    "parents above me");
+  assert.ok(layout.positions.get("k1").y < layout.positions.get("dad").y,
+    "children below me");
+});
+
+test("root start without me: root + spouse + children only", () => {
+  const f = family();
+  const init = initialExpansion("gp", { includeParents: false });
+  const layout = computeLayout({ ...f, rootId: "gp", focusId: "gp",
+                                 expandedChildren: init.expandedChildren,
+                                 expandedParents: init.expandedParents });
+  for (const id of ["gp", "gm", "dad", "mum", "uncle"]) {
+    assert.ok(layout.visible.has(id), id);
+  }
+  assert.ok(!layout.visible.has("k1"), "grandchildren stay hidden");
+  assert.equal(layout.hiddenChildCounts.get("dad"), 2);
+});
+
+test("parents toggle reveals ancestors and siblings, hides again", () => {
+  const f = family();
+  const base = { ...f, rootId: "gp", focusId: "k1",
+                 expandedChildren: new Set(["k1"]) };
+  const closed = computeLayout({ ...base, expandedParents: new Set() });
+  assert.deepEqual([...closed.visible], ["k1"]);
+  assert.equal(closed.hiddenParentCounts.get("k1"), 2);
+  const open = computeLayout({ ...base, expandedParents: new Set(["k1"]) });
+  for (const id of ["k1", "dad", "mum", "k2"]) {
+    assert.ok(open.visible.has(id), id);
+  }
+  assert.ok(!open.visible.has("gp"), "grandparents need another toggle");
+  const up = computeLayout({ ...base,
+                             expandedParents: new Set(["k1", "dad"]) });
+  for (const id of ["gp", "gm", "uncle"]) {
+    assert.ok(up.visible.has(id), id);
+  }
+});
+
+test("collapsed width ignores total tree size (no queue)", () => {
+  // Root with 200 disconnected orphan couples elsewhere in the tree:
+  // focused layout must stay narrow.
+  const persons = [person("root", "Root"), person("kid", "Kid")];
+  const parentChild = [pc("root", "kid")];
+  const partnerships = [];
+  for (let i = 0; i < 200; i++) {
+    persons.push(person(`o${i}a`, `Orphan${i}A`),
+                 person(`o${i}b`, `Orphan${i}B`));
+    partnerships.push(rel(`o${i}a`, `o${i}b`));
+  }
+  const layout = computeLayout({ persons, parentChild, partnerships,
+                                 rootId: "root",
+                                 expanded: new Set(["root"]) });
+  assert.equal(layout.visible.size, 2);
+  const xs = [...layout.positions.values()].map((p) => p.x);
+  assert.ok(Math.max(...xs) - Math.min(...xs) < 10,
+    `width ${Math.max(...xs) - Math.min(...xs)}`);
+  const zs = [...layout.positions.values()].map((p) => Math.abs(p.z));
+  assert.ok(Math.max(...zs) <= 1, "no diagonal Z march");
+});
+
+test("linkedPerson finds the persona linked to a login", () => {
+  const persons = [person("a", "A"),
+                   person("b", "B", { linked_user_id: "user-1" })];
+  assert.equal(linkedPerson(persons, "user-1").id, "b");
+  assert.equal(linkedPerson(persons, "user-2"), null);
+  assert.equal(linkedPerson(persons, null), null);
+});
+
+test("revealExpansion walks parents/children/spouses from focus", () => {
+  const f = family();
+  const graph = buildGraph(f.persons, f.parentChild, f.partnerships);
+  // From k1 up to uncle: parents toggle on k1, then uncle is a sibling
+  // of dad shown via dad's parents toggle.
+  const revealed = revealExpansion("k1", "uncle", graph,
+                                   new Set(["k1"]), new Set());
+  assert.ok(revealed);
+  const layout = computeLayout({ ...f, rootId: "gp", focusId: "k1",
+                                 expandedChildren: revealed.expandedChildren,
+                                 expandedParents: revealed.expandedParents });
+  assert.ok(layout.visible.has("uncle"));
+  // Disconnected target -> null (caller falls back to expandAll).
+  const persons = [...f.persons, person("z", "Zed")];
+  const g2 = buildGraph(persons, f.parentChild, f.partnerships);
+  assert.equal(revealExpansion("k1", "z", g2), null);
 });
 
 test("cycle in parent links does not hang or crash", () => {
@@ -159,8 +262,7 @@ test("465-person synthetic tree lays out fast with unique positions", () => {
   }
   const start = performance.now();
   const layout = computeLayout({
-    persons, parentChild, partnerships, rootId: "p0",
-    expanded: new Set(persons.map((p) => p.id)),
+    persons, parentChild, partnerships, rootId: "p0", expandAll: true,
   });
   const elapsed = performance.now() - start;
   assert.equal(layout.visible.size, persons.length);

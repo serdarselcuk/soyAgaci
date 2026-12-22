@@ -4,10 +4,11 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261221d";
-import { classifyIdentifier } from "./identifier.js?v=20261221d";
-import { buildGraph, ancestorsOf, pickRoot, createTree3D }
-  from "./tree3d.js?v=20261221d";
+  from "./importer.js?v=20261221e";
+import { classifyIdentifier } from "./identifier.js?v=20261221e";
+import { buildGraph, pickRoot, createTree3D, linkedPerson,
+         initialExpansion, revealExpansion }
+  from "./tree3d.js?v=20261221e";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -27,8 +28,10 @@ const state = {
   user: null, profile: null, trees: [], currentTree: null,
   persons: [], parentChild: [], partnerships: [],
   requests: [], connections: [], recipient: null, accepting: null,
-  authMode: "login", photoUrls: {}, expanded: new Set(),
-  expandedTreeId: null, activeView: "tree", menuPersonId: null,
+  authMode: "login", photoUrls: {}, photoNotice: "",
+  expanded: new Set(), expandedParents: new Set(), expandAll: false,
+  expandedTreeId: null, expansionKey: null, activeView: "tree",
+  menuPersonId: null, mePickerOpen: false,
 };
 
 function say(id, text, isError = false) {
@@ -40,6 +43,32 @@ const appSay = (t, e) => say("appMessage", t, e);
 // One OWNED tree per user; trees shared with you don't count.
 const ownTree = () =>
   state.trees.find((t) => t.owner_id === state.user?.id) || null;
+// The person in the current tree linked to my login ("this is me").
+const mePerson = () => linkedPerson(state.persons, state.user?.id);
+const isOwnCurrentTree = () =>
+  Boolean(state.currentTree && state.user &&
+          state.currentTree.owner_id === state.user.id);
+// Unique, searchable label for picker/search datalists (namesakes differ
+// by birth year / generation / short id).
+function personOptionLabel(person) {
+  const bits = [];
+  if (person.birth_date) bits.push(`b. ${person.birth_date.slice(0, 4)}`);
+  if (person.generation) bits.push(`gen ${person.generation}`);
+  const dupes = state.persons.filter(
+    (p) => fullName(p) === fullName(person)).length;
+  if (dupes > 1 && !bits.length) bits.push(`#${String(person.id).slice(0, 6)}`);
+  return bits.length ? `${fullName(person)} (${bits.join(", ")})`
+                     : fullName(person);
+}
+function findPersonByLabel(text) {
+  const query = String(text || "").trim().toLowerCase();
+  if (!query) return null;
+  return state.persons.find(
+      (p) => personOptionLabel(p).toLowerCase() === query) ||
+    state.persons.find((p) => fullName(p).toLowerCase() === query) ||
+    state.persons.find((p) => fullName(p).toLowerCase().includes(query)) ||
+    null;
+}
 
 // ---------------------------------------------------------------------------
 // Demo store (only used when Supabase is not configured)
@@ -60,7 +89,8 @@ function demoSeed(email, username, displayName) {
   const cousinPersonaId = crypto.randomUUID();
   const person = (id, tree_id, first_name, last_name, extra = {}) => ({
     id, tree_id, first_name, last_name, birth_date: null, birth_place: "",
-    death_date: null, gender: null, notes: "", ...extra,
+    death_date: null, gender: null, notes: "", photo_path: null,
+    linked_user_id: null, ...extra,
   });
   return {
     user: { id: uid, email },
@@ -76,7 +106,8 @@ function demoSeed(email, username, displayName) {
     ],
     persons: [
       person(fatherId, treeId, "Demo", "Grandfather", { birth_date: "1940-01-01" }),
-      person(rootId, treeId, displayName?.split(" ")[0] || "Demo", "User"),
+      person(rootId, treeId, displayName?.split(" ")[0] || "Demo", "User",
+             { linked_user_id: uid }),
       person(cousinPersonaId, cousinTreeId, "Demo", "Grandfather",
              { birth_date: "1940-01-01" }),
     ],
@@ -130,20 +161,38 @@ async function loadProfileAndTrees() {
 // every tree load; failures just mean initials avatars.
 async function loadPhotoUrls() {
   state.photoUrls = {};
+  state.photoNotice = "";
   if (!isLive) return;
   const paths = [...new Set(state.persons
     .map((person) => person.photo_path).filter(Boolean))];
   if (!paths.length) return;
   try {
+    // createSignedUrls -> [{ path, signedUrl, error }, ...]
     const { data, error } = await supabase.storage
       .from("person-photos").createSignedUrls(paths, 3600);
     if (error) throw error;
+    let failed = 0;
     for (const entry of data || []) {
       if (entry.signedUrl && !entry.error) {
         state.photoUrls[entry.path] = entry.signedUrl;
+      } else {
+        failed++;
+        console.warn("Photo signed URL failed:", entry.path, entry.error);
       }
     }
-  } catch { /* photos are decorative here; initials fallback covers it */ }
+    if (failed || Object.keys(state.photoUrls).length < paths.length) {
+      state.photoNotice =
+        `${paths.length} photo(s) are recorded in this tree but ` +
+        `${failed || paths.length - Object.keys(state.photoUrls).length} ` +
+        `could not be loaded from storage — check the person-photos ` +
+        `bucket / re-import with the resimler/ files.`;
+    }
+  } catch (e) {
+    console.warn("Photo signed URLs failed:", e);
+    state.photoNotice =
+      `${paths.length} photo(s) are recorded in this tree but could ` +
+      `not be loaded from storage (${e.message}).`;
+  }
 }
 const photoUrlFor = (person) =>
   (person?.photo_path && state.photoUrls[person.photo_path]) || null;
@@ -265,16 +314,89 @@ function renderTrees() {
   $("newTreeBtn").hidden = Boolean(own);
   if (own) $("newTreeForm").hidden = true;
   $("currentTreeName").textContent = state.currentTree?.name || "Select a tree";
+  const photoCount = state.persons.filter((p) => p.photo_path).length;
   $("currentTreeMeta").textContent = state.currentTree
-    ? `${state.persons.length} people · ${state.currentTree.visibility} tree`
+    ? `${state.persons.length} people · ${photoCount} with photos · ` +
+      `${state.currentTree.visibility} tree`
     : "";
+  renderMeBanner();
   if (state.profile) {
     $("discoverableToggle").checked = Boolean(state.profile.is_discoverable);
+    const me = mePerson();
     $("profileLine").textContent =
-      `You are @${state.profile.username}. Relatives can only request a ` +
-      `connection while this is on.`;
+      `You are @${state.profile.username}` +
+      (me && isOwnCurrentTree()
+        ? `, linked to ${fullName(me)} in your tree.`
+        : ".") +
+      ` Relatives can only request a connection while this is on.`;
   }
   updateImportGate();
+}
+
+function renderMeBanner() {
+  const banner = $("meBanner");
+  if (!banner) return;
+  const me = mePerson();
+  const show = Boolean(state.currentTree && state.persons.length &&
+                       (isOwnCurrentTree() || me));
+  banner.hidden = !show;
+  if (!show) return;
+  $("meSearchList").innerHTML = state.persons
+    .map((person) => `<option value="${esc(personOptionLabel(person))}"></option>`)
+    .join("");
+  const pickerOpen = !me || state.mePickerOpen;
+  $("mePicker").hidden = !pickerOpen;
+  $("meChangeBtn").hidden = !me || pickerOpen || !isOwnCurrentTree();
+  $("meBannerTitle").textContent = me
+    ? `★ You are ${fullName(me)} in this tree`
+    : "Which person are you?";
+  $("meBannerText").textContent = me
+    ? "The space view starts from you. Wrong person? Change it here, " +
+      "or from anyone's Details panel."
+    : "Link your login to your person in this tree and the space view " +
+      "will start from you — parents, spouse and children around you.";
+}
+
+async function setMe(personId) {
+  const person = state.persons.find((p) => p.id === personId);
+  if (!person || !isOwnCurrentTree()) return;
+  try {
+    if (!isLive) {
+      for (const p of demo.persons) {
+        if (p.tree_id === state.currentTree.id &&
+            p.linked_user_id === state.user.id) p.linked_user_id = null;
+      }
+      const target = demo.persons.find((p) => p.id === personId);
+      if (target) target.linked_user_id = state.user.id;
+      demoSave(demo);
+    } else {
+      // Preferred: atomic RPC from supabase/link-me.sql. Fall back to two
+      // updates (persons_update RLS allows the tree owner/editor) when
+      // the migration has not been run yet.
+      const { error } = await supabase.rpc("set_my_persona", {
+        p_tree_id: state.currentTree.id, p_person_id: personId,
+      });
+      if (error) {
+        const missingFn = error.code === "PGRST202" ||
+          /set_my_persona|schema cache|not find/i.test(error.message || "");
+        if (!missingFn) throw error;
+        const { error: clearErr } = await supabase.from("persons")
+          .update({ linked_user_id: null })
+          .eq("tree_id", state.currentTree.id)
+          .eq("linked_user_id", state.user.id);
+        if (clearErr) throw clearErr;
+        const { error: setErr } = await supabase.from("persons")
+          .update({ linked_user_id: state.user.id })
+          .eq("id", personId).eq("tree_id", state.currentTree.id);
+        if (setErr) throw setErr;
+      }
+    }
+    state.mePickerOpen = false;
+    state.expansionKey = null; // re-centre the space view on me
+    tree3dFramedTreeId = null;
+    await refresh();
+    appSay(`★ You are ${fullName(person)} — the tree now starts from you.`);
+  } catch (e) { appSay(e.message, true); }
 }
 
 function spouseNames(personId) {
@@ -349,18 +471,21 @@ function currentRootId(graph) {
   return pickRoot(state.persons, graph,
                   state.currentTree?.root_person_id || null);
 }
-// Start: root expanded two generations deep.
+// Space view focus: me when linked, else the tree root.
+function focusPersonId(graph = currentGraph()) {
+  return mePerson()?.id || currentRootId(graph);
+}
+// Start from me (parents + siblings + spouse + children) or, until me is
+// linked, from the root (root + spouse + children). Never the whole tree.
 function resetExpansion() {
-  const graph = currentGraph();
-  const root = currentRootId(graph);
-  state.expanded = new Set();
-  if (root) {
-    state.expanded.add(root);
-    for (const child of graph.childrenOf.get(root) || []) {
-      state.expanded.add(child);
-    }
-  }
+  const me = mePerson();
+  const focus = focusPersonId();
+  const init = initialExpansion(focus, { includeParents: Boolean(me) });
+  state.expanded = init.expandedChildren;
+  state.expandedParents = init.expandedParents;
+  state.expandAll = false;
   state.expandedTreeId = state.currentTree?.id || null;
+  state.expansionKey = `${state.currentTree?.id || ""}:${focus || ""}`;
 }
 
 async function renderTree() {
@@ -375,10 +500,20 @@ async function renderTree() {
     notice.textContent = "";
     return;
   }
-  if (state.expandedTreeId !== state.currentTree.id) resetExpansion();
+  const focusId = focusPersonId();
+  if (state.expansionKey !== `${state.currentTree.id}:${focusId || ""}`) {
+    resetExpansion();
+  }
   $("treeSearchList").innerHTML = state.persons
-    .map((person) => `<option value="${esc(fullName(person))}"></option>`)
+    .map((person) => `<option value="${esc(personOptionLabel(person))}"></option>`)
     .join("");
+  const photoCount = state.persons.filter((p) => p.photo_path).length;
+  $("treePhotoMeta").textContent = photoCount
+    ? `${state.persons.length} people · ${photoCount} with photos.`
+    : `${state.persons.length} people · 0 with photos — no photos in ` +
+      `this tree; re-import selecting the resimler/ files to add them.`;
+  $("treeCenterMe").textContent = mePerson()
+    ? "★ Center on me" : "Center on root";
   if (state.activeView !== "tree") return; // lazy: build when tab shown
   if (tree3dFailed) { showTreeFallback(); return; }
   try {
@@ -399,10 +534,15 @@ async function renderTree() {
       parentChild: state.parentChild,
       partnerships: state.partnerships,
       rootId: state.currentTree.root_person_id || null,
-      expanded: state.expanded,
+      focusId,
+      meId: mePerson()?.id || null,
+      expandedChildren: state.expanded,
+      expandedParents: state.expandedParents,
+      expandAll: state.expandAll,
       photoUrlFor,
     });
-    notice.textContent = "";
+    notice.textContent = state.photoNotice || "";
+    notice.classList.toggle("error", Boolean(state.photoNotice));
     if (tree3dFramedTreeId !== state.currentTree.id) {
       tree3dFramedTreeId = state.currentTree.id;
       tree3d.resetView();
@@ -427,14 +567,39 @@ async function refreshTree3D(focusId = null) {
   if (focusId) tree3d?.focusPerson(focusId);
 }
 
+// Leaving expand-all via a toggle: materialise "everything expanded"
+ // first so only the toggled branch changes, not the whole view.
+function materialiseExpansion() {
+  if (!state.expandAll) return;
+  const graph = currentGraph();
+  state.expanded = new Set(state.persons
+    .filter((person) => (graph.childrenOf.get(person.id) || []).length)
+    .map((person) => person.id));
+  state.expandedParents = new Set(state.persons
+    .filter((person) => (graph.parentsOf.get(person.id) || []).length)
+    .map((person) => person.id));
+  state.expandAll = false;
+}
 function toggleChildren(personId) {
+  materialiseExpansion();
   if (state.expanded.has(personId)) state.expanded.delete(personId);
   else state.expanded.add(personId);
   closePersonMenu();
   refreshTree3D(personId);
 }
+function toggleParents(personId) {
+  materialiseExpansion();
+  if (state.expandedParents.has(personId)) {
+    state.expandedParents.delete(personId);
+  } else {
+    state.expandedParents.add(personId);
+  }
+  closePersonMenu();
+  refreshTree3D(personId);
+}
 
-// Click a person -> exactly two options: children, details.
+// Click a person -> children, parents (when they have hidden parents,
+// so ancestors are reachable from me), details.
 function openPersonMenu(personId, clientX, clientY) {
   const graph = currentGraph();
   const person = graph.byId.get(personId);
@@ -449,9 +614,15 @@ function openPersonMenu(personId, clientX, clientY) {
     ? "No children in this tree"
     : expanded ? `Hide children (${kids.length})`
                : `Show children (${kids.length})`;
+  const parents = graph.parentsOf.get(personId) || [];
+  const parentsBtn = $("personMenuParents");
+  parentsBtn.hidden = !parents.length;
+  parentsBtn.textContent = state.expandedParents.has(personId)
+    ? `Hide parents (${parents.length})`
+    : `Show parents (${parents.length})`;
   const menu = $("personMenu");
   menu.hidden = false;
-  const w = 210, h = 150;
+  const w = 220, h = 200;
   menu.style.left = `${Math.max(8, Math.min(clientX + 10, innerWidth - w - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(clientY + 10, innerHeight - h - 8))}px`;
 }
@@ -495,6 +666,11 @@ function openPersonDetails(personId) {
           : `<div class="details-photo details-initials">${esc(initials(person))}</div>`}
     <h2>${esc(fullName(person))}</h2>
     ${years ? `<p class="details-years">${esc(years)}</p>` : ""}
+    ${person.linked_user_id === state.user?.id
+      ? `<p class="details-years you-badge">★ This is you</p>`
+      : isOwnCurrentTree()
+        ? `<button type="button" class="primary details-me"
+             data-set-me="${person.id}">★ This is me</button>` : ""}
     <dl class="details-rows">
       ${row("Born", [person.birth_date, person.birth_place]
         .filter(Boolean).join(" · "))}
@@ -511,13 +687,24 @@ function openPersonDetails(personId) {
   $("personDetails").hidden = false;
   document.querySelectorAll("[data-fly]").forEach((b) =>
     b.addEventListener("click", () => flyToPerson(b.dataset.fly)));
+  document.querySelector("[data-set-me]")?.addEventListener("click",
+    async (e) => {
+      await setMe(e.currentTarget.dataset.setMe);
+      openPersonDetails(personId);
+    });
 }
 
 async function flyToPerson(personId) {
-  // Make sure the person is visible: expand their ancestor chain.
+  // Make sure the person is visible: reveal the path from the focus
+  // person (me / root) to them through parents, children and spouses.
   const graph = currentGraph();
-  for (const ancestor of ancestorsOf(personId, graph)) {
-    state.expanded.add(ancestor);
+  const revealed = revealExpansion(focusPersonId(graph), personId, graph,
+                                   state.expanded, state.expandedParents);
+  if (revealed && !state.expandAll) {
+    state.expanded = revealed.expandedChildren;
+    state.expandedParents = revealed.expandedParents;
+  } else if (!revealed) {
+    state.expandAll = true; // disconnected branch: show everything
   }
   if (state.activeView !== "tree") {
     document.querySelector('[data-view="tree"]')?.click();
@@ -527,12 +714,8 @@ async function flyToPerson(personId) {
 }
 
 async function searchPerson() {
-  const query = $("treeSearch").value.trim().toLowerCase();
-  if (!query) return;
-  const match = state.persons.find(
-    (person) => fullName(person).toLowerCase() === query) ||
-    state.persons.find(
-      (person) => fullName(person).toLowerCase().includes(query));
+  if (!$("treeSearch").value.trim()) return;
+  const match = findPersonByLabel($("treeSearch").value);
   if (!match) {
     say("treeNotice", `Nobody matching “${$("treeSearch").value}”.`, true);
     return;
@@ -551,7 +734,7 @@ function renderPeople() {
   $("peopleList").innerHTML = state.persons.length
     ? state.persons.map((p) => `<li class="person-row" data-person="${p.id}"
         title="Open details">${avatarHtml(p)}
-        <span><strong>${esc(fullName(p))}</strong>
+        <span><strong>${esc(fullName(p))}</strong>${p.linked_user_id === state.user?.id ? ' <span class="you-badge">★ you</span>' : ""}
         <small>${esc([p.birth_date, p.birth_place].filter(Boolean).join(" · ") || "—")}</small></span></li>`).join("")
     : `<li class="muted">Nobody here yet.</li>`;
   document.querySelectorAll("[data-person]").forEach((li) =>
@@ -636,7 +819,8 @@ async function createTree(name, rootFirst, rootLast) {
     if (rootFirst) {
       const root = { id: crypto.randomUUID(), tree_id: tree.id,
         first_name: rootFirst, last_name: rootLast || "", birth_date: null,
-        birth_place: "", death_date: null, gender: null, notes: "" };
+        birth_place: "", death_date: null, gender: null, notes: "",
+        photo_path: null, linked_user_id: state.user.id };
       demo.persons.push(root);
       tree.root_person_id = root.id;
     }
@@ -1114,7 +1298,11 @@ async function runImport() {
           spouses), ${progress.parentLinks} parent links and
           ${progress.partnerships} partnerships.</p>
         ${photoReport}
+        <p><strong>Next: tell the tree which person is you</strong> so
+          the space view starts from you.</p>
         <div class="row">
+          <button id="importPickMeBtn" class="primary" type="button">
+            ★ Pick yourself in the tree</button>
           <button id="importViewTreeBtn" type="button">View imported tree</button>
           <button id="importDeleteTreeBtn" class="danger" type="button">
             Delete this imported tree</button>
@@ -1123,6 +1311,8 @@ async function runImport() {
     importSay("Import complete.");
     wireImportReportButtons(treeId);
     state.currentTree = tree;
+    state.expansionKey = null;
+    tree3dFramedTreeId = null;
     await refresh();
   } catch (e) {
     // Honest partial-state report: the new tree (and whatever landed in
@@ -1157,8 +1347,11 @@ async function runImport() {
 }
 
 function wireImportReportButtons(treeId) {
-  $("importViewTreeBtn")?.addEventListener("click", () => {
-    document.querySelector('[data-view="tree"]')?.click();
+  const goTree = () => document.querySelector('[data-view="tree"]')?.click();
+  $("importViewTreeBtn")?.addEventListener("click", goTree);
+  $("importPickMeBtn")?.addEventListener("click", () => {
+    goTree();
+    setTimeout(() => $("meSearch")?.focus(), 350);
   });
   $("importDeleteTreeBtn")?.addEventListener("click", async () => {
     if (!confirm("Delete this imported tree and everyone in it? " +
@@ -1364,24 +1557,42 @@ function wire() {
   $("treeSearch").addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); searchPerson(); }
   });
+  $("treeCenterMe").addEventListener("click", async () => {
+    resetExpansion();
+    await refreshTree3D();
+    tree3d?.resetView();
+  });
   $("treeExpandAll").addEventListener("click", () => {
-    const graph = currentGraph();
-    state.expanded = new Set(state.persons
-      .filter((person) => (graph.childrenOf.get(person.id) || []).length)
-      .map((person) => person.id));
+    state.expandAll = true;
     refreshTree3D();
   });
-  $("treeCollapseAll").addEventListener("click", () => {
+  $("treeCollapseAll").addEventListener("click", async () => {
+    // Back to my neighbourhood (or the root's, until me is linked).
     resetExpansion();
-    // Collapse = root level only (root expanded, children shown).
-    const graph = currentGraph();
-    const root = currentRootId(graph);
-    state.expanded = new Set(root ? [root] : []);
-    refreshTree3D(root);
+    await refreshTree3D();
+    tree3d?.resetView();
   });
   $("treeResetView").addEventListener("click", () => tree3d?.resetView());
+  $("meSetBtn").addEventListener("click", async () => {
+    const match = findPersonByLabel($("meSearch").value);
+    if (!match) {
+      return appSay("Pick your person from the search list first.", true);
+    }
+    await setMe(match.id);
+  });
+  $("meSearch").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); $("meSetBtn").click(); }
+  });
+  $("meChangeBtn").addEventListener("click", () => {
+    state.mePickerOpen = true;
+    renderMeBanner();
+    $("meSearch")?.focus();
+  });
   $("personMenuChildren").addEventListener("click", () => {
     if (state.menuPersonId) toggleChildren(state.menuPersonId);
+  });
+  $("personMenuParents").addEventListener("click", () => {
+    if (state.menuPersonId) toggleParents(state.menuPersonId);
   });
   $("personMenuDetails").addEventListener("click", () => {
     if (state.menuPersonId) openPersonDetails(state.menuPersonId);
