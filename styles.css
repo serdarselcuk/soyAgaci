@@ -1,0 +1,83 @@
+:root {
+  --bg: #f6f1e7; --card: #fffdf8; --ink: #22301f; --muted: #6b7563;
+  --green: #2f5d3a; --green-2: #3f7a4e; --line: #ddd2bd; --accent: #b7791f;
+  --danger: #a33b2e; --radius: 14px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+h1, h2, h3 { font-family: Georgia, "Times New Roman", serif; margin: .2em 0 .5em; }
+a { color: var(--green); }
+button { font: inherit; cursor: pointer; border: 1px solid var(--line);
+  background: var(--card); color: var(--ink); border-radius: 10px; padding: .5rem .9rem; }
+button:hover { border-color: var(--green-2); }
+button.primary { background: var(--green); border-color: var(--green); color: #fff; }
+button.primary:hover { background: var(--green-2); }
+button.small { padding: .25rem .6rem; font-size: .9rem; }
+button.danger { color: var(--danger); }
+input, select, textarea { font: inherit; width: 100%; margin-top: .25rem;
+  padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 10px;
+  background: #fff; color: var(--ink); }
+label { display: block; margin: .7rem 0; font-weight: 600; font-size: .95rem; }
+label.check { font-weight: 400; display: flex; gap: .5rem; align-items: flex-start; }
+label.check input { width: auto; margin-top: .3rem; }
+.muted { color: var(--muted); } .small { font-size: .9rem; }
+.message { min-height: 1.4em; color: var(--green); }
+.message.error { color: var(--danger); }
+.row { display: flex; gap: .6rem; align-items: center; }
+.row.between { justify-content: space-between; }
+.row.end { justify-content: flex-end; } .row.wrap { flex-wrap: wrap; }
+.grid { display: grid; gap: 1rem; }
+.grid.two { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.grid.tight { gap: .6rem; }
+
+.topbar { display: flex; justify-content: space-between; align-items: center;
+  padding: .8rem 1.2rem; background: var(--green); color: #fff; }
+.brand { display: flex; gap: .7rem; align-items: center; }
+.brand small { display: block; opacity: .85; }
+.brand-mark { font-size: 1.8rem; }
+.session-box { display: flex; gap: .7rem; align-items: center; font-size: .95rem; }
+.demo-banner { background: #fdf3d7; border-bottom: 1px solid var(--line);
+  padding: .6rem 1.2rem; font-size: .95rem; }
+
+.auth-wrap { display: grid; place-items: center; padding: 2.5rem 1rem; }
+.card { background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 1.2rem; margin-bottom: 1rem;
+  box-shadow: 0 2px 10px rgba(60, 50, 20, .06); }
+.card.inset { box-shadow: none; }
+.auth-card { width: min(440px, 100%); }
+.auth-card .primary { width: 100%; margin-top: .6rem; }
+
+.tabs { display: flex; gap: .4rem; margin: .8rem 0; }
+.tab { border-radius: 999px; }
+.tab.active { background: var(--green); color: #fff; border-color: var(--green); }
+.badge { background: var(--accent); color: #fff; border-radius: 999px;
+  padding: 0 .45rem; font-size: .8rem; }
+
+.layout { display: grid; grid-template-columns: 300px 1fr; gap: 1.2rem;
+  padding: 1.2rem; max-width: 1400px; margin: 0 auto; align-items: start; }
+@media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
+.tree-list, .people-list { list-style: none; margin: 0; padding: 0; }
+.tree-list li, .people-list li { padding: .55rem .7rem; border: 1px solid var(--line);
+  border-radius: 10px; margin-bottom: .5rem; background: var(--card); }
+.tree-list li { cursor: pointer; }
+.tree-list li.active { border-color: var(--green); outline: 2px solid #cfe3d2; }
+.tree-list small, .people-list small { display: block; color: var(--muted); }
+
+.tree-canvas { overflow: auto; background: var(--card); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 1.4rem; min-height: 320px; }
+.tree-canvas ul { list-style: none; margin: 0; padding-left: 1.6rem;
+  border-left: 2px solid #cfe3d2; }
+.tree-canvas > ul { padding-left: 0; border-left: none; }
+.person-node { display: inline-block; margin: .35rem 0; padding: .5rem .8rem;
+  border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.person-node strong { font-family: Georgia, serif; }
+.person-node small { display: block; color: var(--muted); }
+.person-node .spouse { color: var(--accent); font-size: .9rem; }
+
+.request { border: 1px solid var(--line); border-radius: 12px;
+  padding: .8rem; margin-bottom: .7rem; background: #fff; }
+.request .row { margin-top: .5rem; flex-wrap: wrap; }
+dialog { border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 1.4rem; width: min(480px, 92vw); background: var(--card); color: var(--ink); }
+dialog::backdrop { background: rgba(34, 48, 31, .45); }

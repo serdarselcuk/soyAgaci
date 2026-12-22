@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Soy Ağacı — Family Tree</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">🌳</span>
+      <div><strong>Soy Ağacı</strong><small>Your family tree, connected</small></div>
+    </div>
+    <div id="sessionBox" class="session-box"></div>
+  </header>
+
+  <div id="demoBanner" class="demo-banner" hidden>
+    Demo mode — no Supabase keys in <code>config.js</code> yet, so data is stored
+    only in this browser. Add your project URL + publishable key to go live.
+  </div>
+
+  <!-- Auth -->
+  <main id="authView" class="auth-wrap" hidden>
+    <section class="card auth-card">
+      <h1>Welcome</h1>
+      <p class="muted">Create a login, build your own family tree, then connect
+        it to a relative's tree through a person you both know.</p>
+
+      <div class="tabs" role="tablist">
+        <button id="tabLogin" class="tab active" type="button">Log in</button>
+        <button id="tabSignup" class="tab" type="button">Create account</button>
+      </div>
+
+      <form id="authForm">
+        <label id="displayNameField" hidden>Display name
+          <input id="displayName" autocomplete="name" placeholder="e.g. Serdar Selçuk" />
+        </label>
+        <label id="usernameField" hidden>Username
+          <input id="username" autocomplete="username" pattern="[A-Za-z0-9_]{3,30}"
+                 placeholder="letters, numbers, _ (3–30)" />
+          <small class="muted">Other users find you by this — never by email.</small>
+        </label>
+        <label>Email
+          <input id="email" type="email" required autocomplete="email" />
+        </label>
+        <label>Password
+          <input id="password" type="password" required minlength="8"
+                 autocomplete="current-password" />
+        </label>
+        <button class="primary" type="submit" id="authSubmit">Log in</button>
+        <button id="forgotPassword" type="button">Forgot password?</button>
+        <p id="authMessage" class="message" role="status"></p>
+      </form>
+
+      <form id="resetForm" hidden>
+        <h2>Set a new password</h2>
+        <p class="muted">You followed a password-reset link, so you're
+          signed in for this one step. Choose a new password:</p>
+        <label>New password
+          <input id="newPassword" type="password" required minlength="8"
+                 autocomplete="new-password" />
+        </label>
+        <button class="primary" type="submit">Save new password</button>
+        <p id="resetMessage" class="message" role="status"></p>
+      </form>
+    </section>
+  </main>
+
+  <!-- App -->
+  <main id="appView" class="layout" hidden>
+    <aside class="sidebar">
+      <div class="row between"><h2>My trees</h2>
+        <button id="newTreeBtn" class="small primary" type="button">+ New</button></div>
+      <ul id="treeList" class="tree-list"></ul>
+
+      <form id="newTreeForm" class="card inset" hidden>
+        <h3>New family tree</h3>
+        <label>Tree name <input id="newTreeName" required placeholder="e.g. Selçuk family" /></label>
+        <label>Start with (first name) <input id="rootFirstName" placeholder="Usually you" /></label>
+        <label>Last name <input id="rootLastName" /></label>
+        <button class="primary" type="submit">Create tree</button>
+      </form>
+
+      <section class="card inset">
+        <h3>Findable by relatives</h3>
+        <label class="check">
+          <input type="checkbox" id="discoverableToggle" />
+          Let other users find me by username and send connection requests
+        </label>
+        <p class="muted small" id="profileLine"></p>
+      </section>
+    </aside>
+
+    <section class="content">
+      <div class="row between wrap">
+        <div>
+          <h1 id="currentTreeName">Select a tree</h1>
+          <p class="muted" id="currentTreeMeta"></p>
+        </div>
+        <div class="tabs">
+          <button class="tab view-tab active" data-view="tree" type="button">Tree</button>
+          <button class="tab view-tab" data-view="people" type="button">People</button>
+          <button class="tab view-tab" data-view="connections" type="button">
+            Connections <span id="pendingBadge" class="badge" hidden></span>
+          </button>
+        </div>
+      </div>
+
+      <p id="appMessage" class="message" role="status"></p>
+
+      <!-- Tree view -->
+      <section id="view-tree" class="view">
+        <div id="treeCanvas" class="tree-canvas"></div>
+      </section>
+
+      <!-- People view -->
+      <section id="view-people" class="view" hidden>
+        <div class="grid two">
+          <form id="personForm" class="card">
+            <h3>Add a person</h3>
+            <label>First name <input id="pFirst" required /></label>
+            <label>Last name <input id="pLast" /></label>
+            <div class="grid two tight">
+              <label>Born <input id="pBirth" type="date" /></label>
+              <label>Birth place <input id="pBirthPlace" /></label>
+              <label>Died <input id="pDeath" type="date" /></label>
+              <label>Gender
+                <select id="pGender">
+                  <option value="">—</option><option value="female">Female</option>
+                  <option value="male">Male</option><option value="other">Other</option>
+                  <option value="unknown">Unknown</option>
+                </select></label>
+            </div>
+            <label>Parent (optional)
+              <select id="pParent"><option value="">— none —</option></select></label>
+            <label>Spouse / partner (optional)
+              <select id="pSpouse"><option value="">— none —</option></select></label>
+            <label>Notes <textarea id="pNotes" rows="2"></textarea></label>
+            <button class="primary" type="submit">Add person</button>
+          </form>
+          <div class="card">
+            <h3>People in this tree</h3>
+            <ul id="peopleList" class="people-list"></ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- Connections view -->
+      <section id="view-connections" class="view" hidden>
+        <div class="grid two">
+          <div class="card">
+            <h3>Connect to another user's tree</h3>
+            <p class="muted small">You choose a persona in <em>your</em> tree.
+              They choose a persona in <em>their</em> tree and define how the
+              two personas are related. Nothing is shared until they accept.</p>
+            <label>Search username or name
+              <div class="row">
+                <input id="userSearch" placeholder="e.g. cousin_ayse" />
+                <button id="userSearchBtn" type="button">Search</button>
+              </div>
+            </label>
+            <ul id="userResults" class="people-list"></ul>
+
+            <form id="sendRequestForm" hidden>
+              <p>Send to <strong id="recipientName"></strong></p>
+              <label>My persona (the connection point in my tree)
+                <select id="myPersona" required></select></label>
+              <label>I think they are related as…
+                <select id="proposedRelationship">
+                  <option value="">Let them define it</option>
+                  <option value="same_person">The same person as my persona</option>
+                  <option value="parent_of">Parent of their persona</option>
+                  <option value="child_of">Child of their persona</option>
+                  <option value="spouse_of">Spouse of their persona</option>
+                  <option value="sibling_of">Sibling of their persona</option>
+                  <option value="cousin_of">Cousin of their persona</option>
+                  <option value="other">Other</option>
+                </select></label>
+              <label>Message <textarea id="requestMessage" rows="2"
+                placeholder="Hi! I think our trees meet at…"></textarea></label>
+              <button class="primary" type="submit">Send connection request</button>
+            </form>
+          </div>
+
+          <div>
+            <div class="card">
+              <h3>Incoming requests</h3>
+              <div id="incomingRequests"></div>
+            </div>
+            <div class="card">
+              <h3>Sent &amp; connected</h3>
+              <div id="sentRequests"></div>
+              <div id="treeConnections"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <!-- Accept-request dialog: recipient defines their side -->
+  <dialog id="acceptDialog">
+    <form id="acceptForm" method="dialog">
+      <h3>Define the connection</h3>
+      <p class="muted" id="acceptSummary"></p>
+      <label>My tree
+        <select id="acceptTree" required></select></label>
+      <label>My persona (the connection point in my tree)
+        <select id="acceptPersona" required></select></label>
+      <label>Their persona is related to my persona as…
+        <select id="acceptRelationship" required>
+          <option value="same_person">The same person</option>
+          <option value="parent_of">Parent</option>
+          <option value="child_of">Child</option>
+          <option value="spouse_of">Spouse</option>
+          <option value="sibling_of">Sibling</option>
+          <option value="cousin_of">Cousin</option>
+          <option value="other">Other</option>
+        </select></label>
+      <label>Detail (optional)
+        <input id="acceptDetail" placeholder="e.g. paternal grandfather" /></label>
+      <label class="check">
+        <input type="checkbox" id="acceptGrantView" />
+        Also give each other view access to these two trees
+      </label>
+      <div class="row end">
+        <button type="button" id="acceptCancel">Cancel</button>
+        <button class="primary" type="submit">Accept &amp; connect trees</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="config.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
