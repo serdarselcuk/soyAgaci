@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   validateEmail, buildAcceptUrl, parseInviteToken, mailtoLink,
-  effectiveInviteStatus, invitePreviewState,
+  effectiveInviteStatus, invitePreviewState, inviteErrorKey,
 } from "../invitations.js";
 
 test("validateEmail normalises and rejects junk", () => {
@@ -69,4 +69,54 @@ test("invitePreviewState maps preview + login to banner state", () => {
     { found: true, status: "pending" }, { loggedIn: false }), "login");
   assert.equal(invitePreviewState(
     { found: true, status: "pending" }, { loggedIn: true }), "accept");
+});
+
+test("invitePreviewState: inviter and wrong-account traps", () => {
+  const pending = { found: true, status: "pending" };
+  // Inviter opened their own link (RPC flag or caller override).
+  assert.equal(invitePreviewState(
+    { ...pending, is_inviter: true, email_matches: false },
+    { loggedIn: true }), "inviter");
+  assert.equal(invitePreviewState(pending,
+    { loggedIn: true, isInviter: true }), "inviter");
+  // Signed in as someone else: no Accept, log out and continue.
+  assert.equal(invitePreviewState(
+    { ...pending, is_inviter: false, email_matches: false },
+    { loggedIn: true }), "mismatch");
+  // Invited email: accept. Unknown (old RPC): accept, as before.
+  assert.equal(invitePreviewState(
+    { ...pending, is_inviter: false, email_matches: true },
+    { loggedIn: true }), "accept");
+  assert.equal(invitePreviewState(
+    { ...pending, email_matches: null }, { loggedIn: false }), "login");
+  // Signed out, stale inviter flag must not leak into the login state.
+  assert.equal(invitePreviewState(
+    { ...pending, is_inviter: true }, { loggedIn: false }), "login");
+  // Mid set-password beats accept/inviter/mismatch.
+  assert.equal(invitePreviewState(
+    { ...pending, email_matches: true },
+    { loggedIn: true, settingPassword: true }), "setPassword");
+  // Dead links stay dead in every session state.
+  assert.equal(invitePreviewState(
+    { found: true, status: "accepted", is_inviter: true },
+    { loggedIn: true }), "already");
+});
+
+test("inviteErrorKey maps RPC errors to friendly keys", () => {
+  assert.equal(inviteErrorKey(
+    "This invitation was sent to a different email — sign in with that email to accept"),
+    "invite.errorEmailMismatch");
+  assert.equal(inviteErrorKey("You cannot accept your own invitation"),
+    "invite.errorOwnInvitation");
+  assert.equal(inviteErrorKey("This invitation has already been accepted"),
+    "invite.errorAlreadyAnswered");
+  assert.equal(inviteErrorKey("This invitation has expired — ask for a new one"),
+    "invite.errorExpired");
+  assert.equal(inviteErrorKey("This invitation link is not valid"),
+    "invite.errorInvalid");
+  assert.equal(inviteErrorKey(
+    "This person is already linked to another user account"),
+    "invite.errorAlreadyLinked");
+  assert.equal(inviteErrorKey("network exploded"), null);
+  assert.equal(inviteErrorKey(null), null);
 });

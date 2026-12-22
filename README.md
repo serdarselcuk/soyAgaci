@@ -292,7 +292,15 @@ the invited email** and accept. Accepting, atomically:
    Without their own tree/me yet, 1+2 still complete the connection;
    the tree-to-tree link can be made later.
 
-They land in your shared tree, centred on their persona. Sent
+They land in your shared tree, centred on their persona. The landing
+banner is session-aware (the preview RPC reports `is_inviter` /
+`email_matches` booleans, never the invited email): the inviter
+opening their own link is told to share it instead (with a copy-link
+button, since the token is still in that browser), a different
+signed-in account gets "log out and continue" (the pending token
+survives logout; only Dismiss clears it), signed-out visitors land on
+the signup tab, and mid set-password (Supabase invite email) the
+banner explains before offering Accept. Sent
 invitations (person, email, status, expiry) are listed in the
 **Connections** tab, where pending ones can be revoked. The accept
 link is shown **only when the invitation is created** — the database

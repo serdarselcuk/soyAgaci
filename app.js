@@ -17,7 +17,8 @@ import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
   from "./i18n.js?v=20261222f";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
-         mailtoLink, effectiveInviteStatus, invitePreviewState }
+         mailtoLink, effectiveInviteStatus, invitePreviewState,
+         inviteErrorKey }
   from "./invitations.js?v=20261222f";
 
 const config = window.FAMILY_TREE_CONFIG || {};
@@ -772,9 +773,8 @@ function toggleParents(personId) {
 }
 
 // Node gestures (see interaction.js for the pure state logic):
-//   click -> select/focus only; double-click -> Details;
-//   right-click / long-press -> context menu (children/parents/details);
-//   empty click / Esc -> deselect.
+//   click unselected -> select + Details; click selected -> children;
+//   right-click / long-press -> parents; empty click / Esc -> deselect.
 let toastTimer = null;
 function treeToast(text) {
   const toast = $("treeToast");
@@ -809,10 +809,6 @@ function applyInteraction(event) {
     } else if (action === "close-details") {
       state.detailsPersonId = null;
       $("personDetails").hidden = true;
-    } else if (action === "open-menu") {
-      openNodeMenu(event.x, event.y);
-    } else if (action === "close-menu") {
-      $("nodeMenu").hidden = true;
     } else if (action === "toggle-children") {
       toggleChildren(state.selectedPersonId);
     } else if (action === "toggle-parents") {
@@ -830,40 +826,9 @@ function applyInteraction(event) {
   return result;
 }
 
-function handleNodeGesture({ type, personId, x, y }) {
-  applyInteraction({ type, personId, x, y });
+function handleNodeGesture({ type, personId }) {
+  applyInteraction({ type, personId });
 }
-
-// Context menu for a node (right-click / long-press): explicit options
-// for children, parents, and details — gestures are never the only way.
-function openNodeMenu(x = innerWidth / 2, y = innerHeight / 2) {
-  const personId = state.selectedPersonId;
-  if (!personId) return;
-  const labels = detailsToggleLabels(personId);
-  const kidsBtn = $("menuChildren");
-  const parentsBtn = $("menuParents");
-  kidsBtn.textContent = labels.children;
-  kidsBtn.disabled = labels.childrenDisabled;
-  parentsBtn.textContent = labels.parents;
-  parentsBtn.disabled = labels.parentsDisabled;
-  const menu = $("nodeMenu");
-  menu.hidden = false;
-  const rect = menu.getBoundingClientRect();
-  menu.style.left = `${Math.min(x, innerWidth - rect.width - 8)}px`;
-  menu.style.top = `${Math.min(y, innerHeight - rect.height - 8)}px`;
-}
-
-document.addEventListener("click", (e) => {
-  if (!$("nodeMenu").hidden && !$("nodeMenu").contains(e.target)) {
-    $("nodeMenu").hidden = true;
-  }
-});
-$("menuChildren").addEventListener("click", () =>
-  applyInteraction({ type: "menu-children" }));
-$("menuParents").addEventListener("click", () =>
-  applyInteraction({ type: "menu-parents" }));
-$("menuDetails").addEventListener("click", () =>
-  applyInteraction({ type: "menu-details" }));
 
 function deselectPerson() {
   applyInteraction({ type: "escape" });
@@ -2471,14 +2436,28 @@ async function loadInvitePreview() {
   }
   state.invitePreview = data;
   // Dead links shouldn't follow the user around; keep the preview so
-  // the banner can explain, but drop the stored token.
-  if (invitePreviewState(data, { loggedIn: Boolean(state.user) }) !==
-        "accept" &&
-      invitePreviewState(data, { loggedIn: Boolean(state.user) }) !==
-        "login") {
+  // the banner can explain, but drop the stored token. Live states
+  // (incl. inviter/mismatch — the token is still needed after logout
+  // or to copy the link again) keep it.
+  if (["invalid", "expired", "already"].includes(
+        invitePreviewState(data, inviteViewOptions()))) {
     try { sessionStorage.removeItem(INVITE_TOKEN_KEY); } catch {}
   }
   renderInviteBanner();
+}
+
+// Banner-state inputs for the current session. is_inviter falls back
+// to a username comparison so the inviter trap is fixed even before
+// the updated preview RPC is deployed.
+function inviteViewOptions() {
+  const preview = state.invitePreview;
+  const username = state.profile?.username;
+  return {
+    loggedIn: Boolean(state.user),
+    settingPassword: !$("resetForm")?.hidden,
+    isInviter: preview?.is_inviter ??
+      (Boolean(username) && username === preview?.inviter_username),
+  };
 }
 
 function renderInviteBanner() {
@@ -2486,27 +2465,39 @@ function renderInviteBanner() {
   if (!banner) return;
   const preview = state.invitePreview;
   if (!preview && !state.inviteMessage) { banner.hidden = true; return; }
-  // Mid set-password (Supabase invite email): explain, don't offer
-  // accept until the password step is done and we're in the app.
-  const settingPassword = !$("resetForm")?.hidden;
-  const view = invitePreviewState(preview,
-    { loggedIn: Boolean(state.user) && !settingPassword });
+  const view = invitePreviewState(preview, inviteViewOptions());
   const inviter = preview?.inviter_name || preview?.inviter_username || "";
+  const bannerText = `<p>${esc(t("invite.bannerText", {
+      inviter, username: preview?.inviter_username || "",
+      person: preview?.person_name || "", tree: preview?.tree_name || "",
+    }))}</p>`;
   let body = "";
   if (view === "invalid") body = `<p>${esc(t("invite.invalid"))}</p>`;
   else if (view === "expired") body = `<p>${esc(t("invite.expired"))}</p>`;
   else if (view === "already") {
     body = `<p>${esc(t("invite.alreadyAnswered"))}</p>`;
+  } else if (view === "inviter") {
+    // The inviter opened their own link: never offer Accept (it can
+    // only fail); let them copy the link again to re-share it.
+    body = `<p>${esc(t("invite.bannerInviter",
+      { person: preview.person_name || "" }))}</p>`;
+  } else if (view === "mismatch") {
+    body = bannerText + `<p>${esc(t("invite.bannerMismatch", {
+      account: state.user?.email ||
+        (state.profile?.username ? `@${state.profile.username}` : ""),
+    }))}</p>`;
+  } else if (view === "setPassword") {
+    // Mid set-password (Supabase invite email): explain, don't offer
+    // accept until the password step is done and we're in the app.
+    body = bannerText + `<p>${esc(t("invite.bannerSetPassword"))}</p>`;
   } else {
-    body = `<p>${esc(t("invite.bannerText", {
-        inviter, username: preview.inviter_username || "",
-        person: preview.person_name || "", tree: preview.tree_name || "",
-      }))}</p>` +
+    body = bannerText +
       (view === "login"
         ? `<p>${esc(t("invite.bannerLogin"))}</p>` : "");
   }
   banner.innerHTML = `<div class="invite-card">
-      <h2>${esc(t("invite.bannerTitle"))}</h2>
+      <h2>${esc(t(view === "inviter"
+        ? "invite.bannerTitleInviter" : "invite.bannerTitle"))}</h2>
       ${body}
       ${state.inviteMessage
         ? `<p class="message error">${esc(state.inviteMessage)}</p>` : ""}
@@ -2516,6 +2507,12 @@ function renderInviteBanner() {
             ${esc(t("invite.accept"))}</button>
           <button class="danger" id="inviteDeclineBtn" type="button">
             ${esc(t("invite.decline"))}</button>` : ""}
+        ${view === "inviter" && state.inviteToken ? `
+          <button class="primary" id="inviteCopyAgainBtn" type="button">
+            ${esc(t("invite.copyLink"))}</button>` : ""}
+        ${view === "mismatch" || view === "setPassword" ? `
+          <button class="primary" id="inviteLogoutBtn" type="button">
+            ${esc(t("invite.logoutContinue"))}</button>` : ""}
         <button id="inviteDismissBtn" type="button">
           ${esc(t("invite.dismiss"))}</button>
       </div>
@@ -2524,6 +2521,30 @@ function renderInviteBanner() {
   $("inviteAcceptBtn")?.addEventListener("click", acceptInvitation);
   $("inviteDeclineBtn")?.addEventListener("click", declineInvitation);
   $("inviteDismissBtn")?.addEventListener("click", clearInvite);
+  $("inviteLogoutBtn")?.addEventListener("click", logoutAndContinueInvite);
+  $("inviteCopyAgainBtn")?.addEventListener("click", async (e) => {
+    const url = buildAcceptUrl(
+      window.location.origin + window.location.pathname,
+      state.inviteToken);
+    try {
+      await navigator.clipboard.writeText(url);
+      e.target.textContent = t("invite.copied");
+    } catch {
+      state.inviteMessage = t("invite.copyFailed");
+      renderInviteBanner();
+    }
+  });
+}
+
+// Wrong account (or stuck mid set-password): sign out but KEEP the
+// pending token, then show signup — the invitee is usually new.
+async function logoutAndContinueInvite() {
+  state.inviteMessage = "";
+  await logout();
+  $("resetForm").hidden = true;
+  $("authForm").hidden = false;
+  setAuthMode("signup");
+  await loadInvitePreview();
 }
 
 async function acceptInvitation() {
@@ -2549,7 +2570,11 @@ async function acceptInvitation() {
       ? "invite.acceptedConnected" : "invite.accepted",
       { person: data.person_name }));
   } catch (e) {
-    state.inviteMessage = e.message;
+    const key = inviteErrorKey(e.message);
+    // Refresh the preview so the banner flips to the right state
+    // (e.g. mismatch) instead of offering Accept again.
+    await loadInvitePreview();
+    state.inviteMessage = key ? t(key) : e.message;
     renderInviteBanner();
   }
 }
@@ -2562,7 +2587,11 @@ async function declineInvitation() {
     clearInvite();
     appSay(t("invite.declined"));
   } catch (e) {
-    state.inviteMessage = e.message;
+    const key = inviteErrorKey(e.message);
+    // Refresh the preview so the banner flips to the right state
+    // (e.g. mismatch) instead of offering Accept again.
+    await loadInvitePreview();
+    state.inviteMessage = key ? t(key) : e.message;
     renderInviteBanner();
   }
 }
@@ -2694,6 +2723,7 @@ function showResetForm() {
   $("appView").hidden = true;
   $("authForm").hidden = true;
   $("resetForm").hidden = false;
+  renderInviteBanner();
 }
 
 async function handleResetPassword(event) {
@@ -2723,7 +2753,16 @@ async function logout() {
   state.user = null; state.profile = null; state.trees = [];
   state.currentTree = null;
   renderAll();
-  renderInviteBanner();
+  // A pending invitation survives logout (token stays in
+  // sessionStorage; only Dismiss/accept/decline clears it). Refetch
+  // the preview as signed-out so the banner shows the login state,
+  // and default to signup — the invitee is usually new.
+  if (state.inviteToken) {
+    setAuthMode("signup");
+    await loadInvitePreview();
+  } else {
+    renderInviteBanner();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2932,7 +2971,8 @@ async function init() {
   captureInviteToken();
   wire();
   applyLanguage(getLanguage(), { rerender: false });
-  setAuthMode("login");
+  // Arriving via an invite link: the invitee is usually new.
+  setAuthMode(state.inviteToken ? "signup" : "login");
   if (isLive) {
     const { createClient } = await import(
       "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");

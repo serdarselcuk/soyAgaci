@@ -45,9 +45,40 @@ export function effectiveInviteStatus(invite, now = Date.now()) {
 
 // What the landing banner should show for a preview + login state.
 // -> "invalid" | "expired" | "already" | "login" | "accept"
-export function invitePreviewState(preview, { loggedIn } = {}) {
+//    | "inviter" | "mismatch" | "setPassword"
+// The preview RPC reports is_inviter / email_matches for the signed-in
+// caller (never the invited email). Callers may override them (e.g.
+// username comparison before the updated RPC is deployed); unknown
+// email_matches (old RPC) falls back to offering accept, as before.
+export function invitePreviewState(preview, {
+  loggedIn, isInviter, emailMatches, settingPassword,
+} = {}) {
   if (!preview?.found) return "invalid";
   if (preview.status === "expired") return "expired";
   if (preview.status !== "pending") return "already";
-  return loggedIn ? "accept" : "login";
+  if (settingPassword) return "setPassword";
+  if (!loggedIn) return "login";
+  if (isInviter ?? preview.is_inviter) return "inviter";
+  if ((emailMatches ?? preview.email_matches) === false) return "mismatch";
+  return "accept";
+}
+
+// Map known accept/decline RPC errors to friendly i18n keys; returns
+// null for anything unrecognised (caller shows the raw message).
+export function inviteErrorKey(message) {
+  const text = String(message ?? "").toLowerCase();
+  if (text.includes("different email")) return "invite.errorEmailMismatch";
+  if (text.includes("own invitation")) return "invite.errorOwnInvitation";
+  if (text.includes("already linked to another")) {
+    return "invite.errorAlreadyLinked";
+  }
+  if (text.includes("already linked to a different person")) {
+    return "invite.errorLinkedElsewhere";
+  }
+  if (text.includes("already been")) return "invite.errorAlreadyAnswered";
+  if (text.includes("expired")) return "invite.errorExpired";
+  if (text.includes("not valid")) return "invite.errorInvalid";
+  if (text.includes("no longer in that tree")) return "invite.errorPersonGone";
+  if (text.includes("must be signed in")) return "invite.errorSignIn";
+  return null;
 }

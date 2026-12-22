@@ -1721,7 +1721,10 @@ $$;
 
 -- Minimal preview for the landing page, callable before login. Reveals
 -- only who invited you and as whom — never the invited email or any
--- other tree data. Unknown tokens just return found=false.
+-- other tree data. For a signed-in caller it also reports is_inviter
+-- and email_matches (booleans only) so the banner can avoid offering
+-- Accept to the inviter or to the wrong account. Unknown tokens just
+-- return found=false. Safe to re-run (create or replace).
 create or replace function public.get_invitation_preview(p_token text)
 returns jsonb
 language plpgsql stable security definer set search_path = ''
@@ -1751,7 +1754,13 @@ begin
                       where p.id = v_inv.inviter_id),
     'inviter_username', (select p.username::text from public.profiles p
                           where p.id = v_inv.inviter_id),
-    'expires_at', v_inv.expires_at
+    'expires_at', v_inv.expires_at,
+    'is_inviter', coalesce(auth.uid() = v_inv.inviter_id, false),
+    'email_matches', case when auth.uid() is null then null
+      else exists (select 1 from auth.users u
+                    where u.id = auth.uid()
+                      and lower(u.email) = lower(v_inv.email::text))
+      end
   );
 end;
 $$;
