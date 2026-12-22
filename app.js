@@ -4,22 +4,22 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222f";
-import { classifyIdentifier } from "./identifier.js?v=20261222f";
+  from "./importer.js?v=20261222g";
+import { classifyIdentifier } from "./identifier.js?v=20261222g";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222f";
-import { nodeInteraction } from "./interaction.js?v=20261222f";
+  from "./tree3d.js?v=20261222g";
+import { nodeInteraction } from "./interaction.js?v=20261222g";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222f";
+  from "./editing.js?v=20261222g";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222f";
+  from "./i18n.js?v=20261222g";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, effectiveInviteStatus, invitePreviewState,
          inviteErrorKey }
-  from "./invitations.js?v=20261222f";
+  from "./invitations.js?v=20261222g";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -63,6 +63,40 @@ function say(id, text, isError = false) {
   el.classList.toggle("error", isError);
 }
 const appSay = (text, e) => say("appMessage", text, e);
+
+// --- Boot hardening --------------------------------------------------------
+// Both views start hidden; if startup fails or hangs the user must see
+// an explanation + reload, never a header-only page. index.html shows
+// #bootLoading by default and runs an 8s watchdog for module-load
+// failures; markBooted() (called whenever a view renders) clears both.
+function markBooted() {
+  window.__soyBooted = true;
+  if (window.__soyBootTimer) clearTimeout(window.__soyBootTimer);
+  const loading = $("bootLoading");
+  if (loading) loading.hidden = true;
+}
+function showBootError(error) {
+  console.error("Boot error:", error);
+  markBooted();
+  const banner = $("bootError");
+  if (banner) {
+    banner.innerHTML =
+      `${esc(t("app.bootError", { detail: error?.message || String(error) }))}
+       <button type="button" id="bootReloadBtn">${esc(t("app.reload"))}</button>`;
+    banner.hidden = false;
+    $("bootReloadBtn")?.addEventListener("click", () => location.reload());
+  }
+  // Always leave a usable view on screen.
+  $("authView").hidden = Boolean(state.user);
+  $("appView").hidden = !state.user;
+}
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(
+      () => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms)),
+  ]);
+}
 
 // --- Language preference ---------------------------------------------------
 // Resolution: profile preference > localStorage > browser language.
@@ -451,6 +485,7 @@ function renderSession() {
   $("authView").hidden = Boolean(state.user);
   $("appView").hidden = !state.user;
   $("demoBanner").hidden = isLive;
+  markBooted();
 }
 
 function renderTrees() {
@@ -2719,6 +2754,7 @@ async function handleForgotPassword() {
 }
 
 function showResetForm() {
+  markBooted();
   $("authView").hidden = false;
   $("appView").hidden = true;
   $("authForm").hidden = true;
@@ -2968,37 +3004,48 @@ function wire() {
 }
 
 async function init() {
-  captureInviteToken();
-  wire();
-  applyLanguage(getLanguage(), { rerender: false });
-  // Arriving via an invite link: the invitee is usually new.
-  setAuthMode(state.inviteToken ? "signup" : "login");
-  if (isLive) {
-    const { createClient } = await import(
-      "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
-    supabase = createClient(config.supabaseUrl, config.supabaseAnonKey);
-    const { data } = await supabase.auth.getSession();
-    state.user = data.session?.user || null;
-    supabase.auth.onAuthStateChange((event, session) => {
-      state.user = session?.user || null;
-      if (event === "PASSWORD_RECOVERY") { showResetForm(); return; }
-      if (!state.user) renderAll();
-    });
-    if (window.location.hash.includes("type=recovery") ||
-        window.location.hash.includes("type=invite")) showResetForm();
-  } else if (demo?.user) {
-    state.user = demo.user;
+  try {
+    captureInviteToken();
+    try { wire(); }
+    catch (e) { showBootError(e); } // keep booting; banner explains
+    applyLanguage(getLanguage(), { rerender: false });
+    // Arriving via an invite link: the invitee is usually new.
+    setAuthMode(state.inviteToken ? "signup" : "login");
+    if (isLive) {
+      const { createClient } = await withTimeout(import(
+        "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm"),
+        10000, "Loading the Supabase library");
+      supabase = createClient(config.supabaseUrl, config.supabaseAnonKey);
+      const { data, error } = await withTimeout(
+        supabase.auth.getSession(), 10000, "Checking your session");
+      if (error) throw error;
+      state.user = data.session?.user || null;
+      supabase.auth.onAuthStateChange((event, session) => {
+        state.user = session?.user || null;
+        if (event === "PASSWORD_RECOVERY") { showResetForm(); return; }
+        if (!state.user) renderAll();
+      });
+      if (window.location.hash.includes("type=recovery") ||
+          window.location.hash.includes("type=invite")) showResetForm();
+    } else if (demo?.user) {
+      state.user = demo.user;
+    }
+    if (state.user && !$("resetForm").hidden) {
+      renderSession();
+      showResetForm();
+    } else if (state.user) {
+      try { await refresh(); }
+      catch (e) { appSay(e.message, true); renderAll(); }
+    } else {
+      renderAll();
+    }
+    try { await loadInvitePreview(); }
+    catch (e) { console.warn("Invitation preview failed:", e); }
+  } catch (e) {
+    // CDN import / session check / language / render failure: surface
+    // it with a reload button and a visible view, never header-only.
+    showBootError(e);
   }
-  if (state.user && !$("resetForm").hidden) {
-    renderSession();
-    showResetForm();
-  } else if (state.user) {
-    try { await refresh(); }
-    catch (e) { appSay(e.message, true); renderAll(); }
-  } else {
-    renderAll();
-  }
-  await loadInvitePreview();
 }
 
 init();

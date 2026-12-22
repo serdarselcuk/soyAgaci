@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title data-i18n="app.title">Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261222f" />
+  <link rel="stylesheet" href="styles.css?v=20261222g" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -25,6 +25,14 @@
       <div id="sessionBox" class="session-box"></div>
     </div>
   </header>
+
+  <!-- Boot state: visible until app.js renders a view, so a failed or
+       hung startup never leaves a header-only page. -->
+  <div id="bootLoading" class="boot-loading" role="status">
+    <span data-i18n="app.loading">Loading…</span>
+  </div>
+  <div id="bootError" class="boot-error" role="alert" hidden></div>
+  <noscript><div class="boot-error">This app needs JavaScript enabled. / Bu uygulama için JavaScript gerekli.</div></noscript>
 
   <div id="demoBanner" class="demo-banner" data-i18n-html="demo.banner" hidden></div>
 
@@ -319,7 +327,27 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261222f"></script>
-  <script type="module" src="app.js?v=20261222f"></script>
+  <script src="config.js?v=20261222g"></script>
+  <script>
+    // Last-resort boot watchdog: if the module app hasn't rendered a
+    // view within 8s (CDN/module failure, hung network), replace the
+    // loading text with an explanation + reload instead of silence.
+    window.__soyBootTimer = setTimeout(function () {
+      if (window.__soyBooted) return;
+      var tr = (navigator.language || "").toLowerCase().indexOf("tr") === 0;
+      var el = document.getElementById("bootLoading");
+      if (!el) return;
+      el.className = "boot-error";
+      el.textContent = tr
+        ? "Uygulama yüklenemedi. Bağlantınızı kontrol edip sayfayı yenileyin. "
+        : "The app couldn't load. Check your connection, then reload. ";
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = tr ? "Sayfayı yenile" : "Reload";
+      btn.onclick = function () { location.reload(); };
+      el.appendChild(btn);
+    }, 8000);
+  </script>
+  <script type="module" src="app.js?v=20261222g"></script>
 </body>
 </html>
