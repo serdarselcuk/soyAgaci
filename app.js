@@ -679,6 +679,11 @@ async function renderTree() {
     : t("tree.photoMetaNone", { people: state.persons.length });
   $("treeCenterMe").textContent = mePerson()
     ? t("tree.centerMe") : t("tree.centerRoot");
+  // Expand-all is a toggle: once everything is open, the same button
+  // offers to close it all back to my neighbourhood.
+  $("treeExpandAll").textContent = state.expandAll
+    ? t("tree.collapseAll") : t("tree.expandAll");
+  $("treeExpandAll").setAttribute("aria-pressed", String(state.expandAll));
   if (state.activeView !== "tree") return; // lazy: build when tab shown
   if (tree3dFailed) { showTreeFallback(); return; }
   try {
@@ -2722,9 +2727,19 @@ function wire() {
     if (state.detailsOpen && focusId) openPersonDetails(focusId);
     tree3d?.resetView();
   });
-  $("treeExpandAll").addEventListener("click", () => {
-    state.expandAll = true;
-    refreshTree3D();
+  $("treeExpandAll").addEventListener("click", async () => {
+    if (state.expandAll) {
+      // Collapse all: back to my neighbourhood (or the root's).
+      resetExpansion();
+      if (!state.selectedPersonId) {
+        state.selectedPersonId = focusPersonId();
+      }
+      await refreshTree3D();
+      tree3d?.resetView();
+    } else {
+      state.expandAll = true;
+      refreshTree3D();
+    }
   });
   $("treeCollapseAll").addEventListener("click", async () => {
     // Back to my neighbourhood (or the root's, until me is linked).
