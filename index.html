@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title data-i18n="app.title">Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261222c" />
+  <link rel="stylesheet" href="styles.css?v=20261222d" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -27,6 +27,9 @@
   </header>
 
   <div id="demoBanner" class="demo-banner" data-i18n-html="demo.banner" hidden></div>
+
+  <!-- Email invitation landing (?invite=token) -->
+  <div id="inviteBanner" class="invite-banner" hidden></div>
 
   <!-- Auth -->
   <main id="authView" class="auth-wrap" hidden>
@@ -262,6 +265,11 @@
               <div id="treeConnections"></div>
             </div>
             <div class="card">
+              <h3 data-i18n="invite.sentTitle">Invitations you've sent</h3>
+              <p class="muted small" data-i18n="invite.sentIntro"></p>
+              <div id="sentInvitations"></div>
+            </div>
+            <div class="card">
               <h3 data-i18n="conn.yourChangeRequests">Your change requests</h3>
               <div id="outgoingChangeRequests"></div>
             </div>
@@ -311,7 +319,7 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261222c"></script>
-  <script type="module" src="app.js?v=20261222c"></script>
+  <script src="config.js?v=20261222d"></script>
+  <script type="module" src="app.js?v=20261222d"></script>
 </body>
 </html>

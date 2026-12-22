@@ -4,18 +4,21 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222c";
-import { classifyIdentifier } from "./identifier.js?v=20261222c";
+  from "./importer.js?v=20261222d";
+import { classifyIdentifier } from "./identifier.js?v=20261222d";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222c";
-import { nodeInteraction } from "./interaction.js?v=20261222c";
+  from "./tree3d.js?v=20261222d";
+import { nodeInteraction } from "./interaction.js?v=20261222d";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222c";
+  from "./editing.js?v=20261222d";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222c";
+  from "./i18n.js?v=20261222d";
+import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
+         mailtoLink, effectiveInviteStatus, invitePreviewState }
+  from "./invitations.js?v=20261222d";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -29,7 +32,7 @@ const relLabel = (type) =>
    "cousin_of", "other"].includes(type) ? t(`rel.${type}`) : type;
 const statusLabel = (status) =>
   ["pending", "approved", "rejected", "cancelled", "accepted",
-   "declined", "active", "revoked"].includes(status)
+   "declined", "active", "revoked", "expired"].includes(status)
     ? t(`status.${status}`) : status;
 const visibilityLabel = (v) =>
   ["private", "shared", "public"].includes(v) ? t(`visibility.${v}`) : v;
@@ -41,8 +44,10 @@ let supabase = null;
 const state = {
   user: null, profile: null, trees: [], currentTree: null,
   persons: [], parentChild: [], partnerships: [],
-  requests: [], connections: [], changeRequests: [],
-  changeRequestsUnavailable: false, profilesById: {}, changePhotoUrls: {},
+  requests: [], connections: [], changeRequests: [], invitations: [],
+  changeRequestsUnavailable: false, invitationsUnavailable: false,
+  profilesById: {}, changePhotoUrls: {},
+  inviteToken: null, invitePreview: null, inviteMessage: "",
   recipient: null, accepting: null,
   authMode: "login", photoUrls: {}, photoNotice: "",
   expanded: new Set(), expandedParents: new Set(), expandAll: false,
@@ -90,6 +95,7 @@ function applyLanguage(language, { rerender = true } = {}) {
     document.getElementById("detailsEditForm") &&
     !document.getElementById("detailsEditForm").hidden;
   renderAll();
+  renderInviteBanner();
   if (state.detailsOpen && state.detailsPersonId) {
     openPersonDetails(state.detailsPersonId);
     if (wasEditing) $("detailsEditForm").hidden = false;
@@ -343,6 +349,8 @@ async function loadRequestsAndConnections() {
             ? r.recipient_id : r.requester_id)) || null }));
     state.connections = demo.connections;
     state.changeRequests = demo.changeRequests || [];
+    state.invitations = [];
+    state.invitationsUnavailable = false;
     state.profilesById = Object.fromEntries(
       demo.otherUsers.map((u) => [u.id, u]));
     return;
@@ -371,6 +379,25 @@ async function loadRequestsAndConnections() {
     } else throw crErr;
   } else {
     state.changeRequests = changeRequests;
+  }
+
+  // Invitations I've sent (table arrives with supabase/invitations.sql;
+  // until then, degrade gracefully like change requests).
+  state.invitations = [];
+  state.invitationsUnavailable = false;
+  const { data: invitations, error: invErr } = await supabase
+    .from("invitations").select("*")
+    .eq("inviter_id", state.user.id)
+    .order("created_at", { ascending: false });
+  if (invErr) {
+    if (invErr.code === "PGRST205" || invErr.code === "42P01" ||
+        /invitations|schema cache/i.test(invErr.message || "")) {
+      state.invitationsUnavailable = true;
+      console.warn("invitations table not found — run " +
+        "supabase/invitations.sql to enable email invitations.");
+    } else throw invErr;
+  } else {
+    state.invitations = invitations;
   }
 
   const otherIds = [...new Set([
@@ -893,6 +920,25 @@ function openPersonDetails(personId) {
         </div>` : ""}
     </div>`;
 
+  const inviteSection = !isOwnCurrentTree() ? "" : `
+    <div class="invite-block">
+      <h4>${esc(t("invite.title", { name: fullName(person) }))}</h4>
+      ${!isLive
+        ? `<p class="muted small">${esc(t("invite.demoNote"))}</p>`
+        : person.linked_user_id
+          ? (person.linked_user_id === state.user?.id ? ""
+            : `<p class="muted small">${esc(t("invite.alreadyLinked"))}</p>`)
+          : `<p class="muted small">${esc(t("invite.intro"))}</p>
+             <form id="inviteForm" class="invite-form">
+               <input id="inviteEmail" type="email" required
+                 placeholder="${esc(t("invite.emailPlaceholder"))}"
+                 value="${esc(person.email || "")}" autocomplete="email" />
+               <button class="primary" type="submit" id="inviteSendBtn">
+                 ${esc(t("invite.send"))}</button>
+             </form>
+             <div id="inviteResult" class="invite-result" role="status"></div>`}
+    </div>`;
+
   $("personDetailsBody").innerHTML = `
     ${url ? `<img class="details-photo" src="${esc(url)}" alt="" />`
           : `<div class="details-photo details-initials">${esc(initials(person))}</div>`}
@@ -986,6 +1032,7 @@ function openPersonDetails(personId) {
         <button type="button" id="detailsEditCancel">${esc(t("details.cancel"))}</button>
       </div>
     </form>` : ""}
+    ${inviteSection}
     ${relSection(t("details.parents"), "parent", graph.parentsOf.get(personId) || [])}
     ${relSection(t("details.spousePartner"), "spouse", graph.spousesOf.get(personId) || [])}
     ${relSection(t("details.children"), "child", graph.childrenOf.get(personId) || [])}`;
@@ -1008,6 +1055,11 @@ function openPersonDetails(personId) {
   const guard = (fn) => async (e) => {
     try { await fn(e); } catch (err) { appSay(err.message, true); }
   };
+
+  $("inviteForm")?.addEventListener("submit", guard(async (e) => {
+    e.preventDefault();
+    await sendInvitation(person, $("inviteEmail").value);
+  }));
 
   $("detailsEditBtn").addEventListener("click", () => {
     $("detailsEditForm").hidden = !$("detailsEditForm").hidden;
@@ -1483,6 +1535,136 @@ async function submitRemovePhoto(person) {
   return result;
 }
 
+// --- email invitations -------------------------------------------------------
+// Click a node -> Details -> invite by email. Primary path is the
+// `invite` Edge Function (creates the invitation + emails the link).
+// If it isn't deployed yet, fall back to the create_invitation RPC and
+// show a copyable accept link + mailto. The raw token exists only in
+// that link; the database stores its hash.
+async function sendInvitation(person, rawEmail) {
+  const email = validateEmail(rawEmail);
+  const resultBox = $("inviteResult");
+  if (!email) {
+    resultBox.innerHTML =
+      `<p class="message error">${esc(t("invite.invalidEmail"))}</p>`;
+    return;
+  }
+  const btn = $("inviteSendBtn");
+  btn.disabled = true;
+  btn.textContent = t("invite.sending");
+  try {
+    let outcome = null;
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const res = await fetch(`${config.supabaseUrl}/functions/v1/invite`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: config.supabaseAnonKey,
+          Authorization: `Bearer ${sessionData.session?.access_token || ""}`,
+        },
+        body: JSON.stringify({
+          tree_id: state.currentTree.id, person_id: person.id,
+          email, language: getLanguage(),
+        }),
+      });
+      if (res.status !== 404) {
+        const body = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(body?.error || t("invite.invalidEmail"));
+        outcome = body;
+      }
+    } catch (e) {
+      // A validation/owner error from the function is final; only a
+      // network failure (function unreachable) falls through to the RPC.
+      if (!(e instanceof TypeError)) throw e;
+    }
+    if (!outcome) {
+      const { data, error } = await supabase.rpc("create_invitation", {
+        p_tree_id: state.currentTree.id, p_person_id: person.id,
+        p_email: email,
+      });
+      if (error) throw error;
+      outcome = {
+        email_sent: false, email,
+        accept_url: buildAcceptUrl(
+          window.location.origin + window.location.pathname, data.token),
+      };
+    }
+    renderInviteResult(person, outcome);
+    // Refresh the Connections list without reopening Details (the
+    // accept link above is shown only once).
+    await loadRequestsAndConnections();
+    renderConnections();
+  } finally {
+    btn.disabled = false;
+    btn.textContent = t("invite.send");
+  }
+}
+
+function renderInviteResult(person, outcome) {
+  const box = $("inviteResult");
+  if (!box) return;
+  if (outcome.email_sent) {
+    box.innerHTML = `<p>${esc(t(
+      outcome.email_method === "supabase_invite"
+        ? "invite.emailSentSupabase" : "invite.emailSent",
+      { email: outcome.email }))}</p>`;
+    return;
+  }
+  const mailto = mailtoLink(outcome.email,
+    t("invite.mailSubject", {
+      inviter: state.profile?.display_name || state.user.email }),
+    t("invite.mailBody", {
+      person: fullName(person), url: outcome.accept_url }));
+  box.innerHTML = `
+    <p>${esc(t("invite.notEmailed", { email: outcome.email }))}</p>
+    <input class="invite-link" id="inviteLink" readonly
+      value="${esc(outcome.accept_url)}" />
+    <div class="row">
+      <button type="button" id="inviteCopyBtn">${esc(t("invite.copyLink"))}</button>
+      <a class="button" href="${esc(mailto)}">${esc(t("invite.mailto"))}</a>
+    </div>
+    <p class="message" id="inviteCopyMessage" role="status"></p>`;
+  $("inviteCopyBtn").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(outcome.accept_url);
+      say("inviteCopyMessage", t("invite.copied"));
+    } catch {
+      $("inviteLink").select();
+      say("inviteCopyMessage", t("invite.copyFailed"), true);
+    }
+  });
+}
+
+function invitationCard(inv) {
+  const status = effectiveInviteStatus(inv);
+  return `<div class="request">
+    <strong>${esc(t("invite.toPerson",
+      { person: inv.person_name, email: inv.email }))}</strong>
+    <div class="small muted">${esc(t("change.status",
+        { status: statusLabel(status) }))} ·
+      ${esc(formatDateTime(inv.created_at))} ·
+      ${esc(t("invite.expires", { date: formatDate(inv.expires_at) }))}</div>
+    ${status === "pending" ? `<div class="row">
+        <button class="danger" data-invite-revoke="${inv.id}" type="button">
+          ${esc(t("invite.revoke"))}</button>
+      </div>` : ""}
+  </div>`;
+}
+
+async function revokeInvitation(invitationId) {
+  const inv = state.invitations.find((i) => i.id === invitationId);
+  if (!confirm(t("invite.confirmRevoke",
+      { person: inv?.person_name || "", email: inv?.email || "" }))) return;
+  try {
+    const { error } = await supabase.rpc("revoke_invitation",
+      { p_invitation_id: invitationId });
+    if (error) throw error;
+    await refresh();
+    appSay(t("invite.revoked"));
+  } catch (e) { appSay(e.message, true); }
+}
+
 // --- change request cards ----------------------------------------------------
 function changeRequestCard(r, incoming) {
   const otherId = incoming ? r.requester_id : r.approver_id;
@@ -1598,6 +1780,14 @@ function renderConnections() {
     : incomingChanges.length
       ? incomingChanges.map((r) => changeRequestCard(r, true)).join("")
       : `<p class="muted">${esc(t("conn.noChangeWaiting"))}</p>`;
+  $("sentInvitations").innerHTML = state.invitationsUnavailable
+    ? `<p class="muted">${t("invite.notSetUp")}</p>`
+    : state.invitations.length
+      ? state.invitations.map(invitationCard).join("")
+      : `<p class="muted">${esc(t("invite.noneSent"))}</p>`;
+  document.querySelectorAll("[data-invite-revoke]").forEach((b) =>
+    b.addEventListener("click", () =>
+      revokeInvitation(b.dataset.inviteRevoke)));
   $("outgoingChangeRequests").innerHTML = outgoingChanges.length
     ? outgoingChanges.map((r) => changeRequestCard(r, false)).join("")
     : `<p class="muted">${esc(t("conn.noChangeSent"))}</p>`;
@@ -2204,6 +2394,139 @@ function wireImportReportButtons(treeId) {
 }
 
 // ---------------------------------------------------------------------------
+// Email invitation landing (?invite=token)
+// The token is kept in sessionStorage across login/signup (and the
+// set-password step of a Supabase invite email), and removed from the
+// URL immediately so it doesn't linger in history/screenshots.
+// ---------------------------------------------------------------------------
+function captureInviteToken() {
+  const fromUrl = parseInviteToken(window.location.search);
+  if (fromUrl) {
+    state.inviteToken = fromUrl;
+    try { sessionStorage.setItem(INVITE_TOKEN_KEY, fromUrl); } catch {}
+    history.replaceState(null, "",
+      window.location.pathname + window.location.hash);
+    return;
+  }
+  try { state.inviteToken = sessionStorage.getItem(INVITE_TOKEN_KEY); }
+  catch { state.inviteToken = null; }
+}
+
+function clearInvite() {
+  state.inviteToken = null;
+  state.invitePreview = null;
+  state.inviteMessage = "";
+  try { sessionStorage.removeItem(INVITE_TOKEN_KEY); } catch {}
+  renderInviteBanner();
+}
+
+async function loadInvitePreview() {
+  if (!state.inviteToken || !isLive || !supabase) return;
+  const { data, error } = await supabase.rpc("get_invitation_preview",
+    { p_token: state.inviteToken });
+  if (error) {
+    console.warn("Invitation preview failed:", error);
+    return;
+  }
+  state.invitePreview = data;
+  // Dead links shouldn't follow the user around; keep the preview so
+  // the banner can explain, but drop the stored token.
+  if (invitePreviewState(data, { loggedIn: Boolean(state.user) }) !==
+        "accept" &&
+      invitePreviewState(data, { loggedIn: Boolean(state.user) }) !==
+        "login") {
+    try { sessionStorage.removeItem(INVITE_TOKEN_KEY); } catch {}
+  }
+  renderInviteBanner();
+}
+
+function renderInviteBanner() {
+  const banner = $("inviteBanner");
+  if (!banner) return;
+  const preview = state.invitePreview;
+  if (!preview && !state.inviteMessage) { banner.hidden = true; return; }
+  // Mid set-password (Supabase invite email): explain, don't offer
+  // accept until the password step is done and we're in the app.
+  const settingPassword = !$("resetForm")?.hidden;
+  const view = invitePreviewState(preview,
+    { loggedIn: Boolean(state.user) && !settingPassword });
+  const inviter = preview?.inviter_name || preview?.inviter_username || "";
+  let body = "";
+  if (view === "invalid") body = `<p>${esc(t("invite.invalid"))}</p>`;
+  else if (view === "expired") body = `<p>${esc(t("invite.expired"))}</p>`;
+  else if (view === "already") {
+    body = `<p>${esc(t("invite.alreadyAnswered"))}</p>`;
+  } else {
+    body = `<p>${esc(t("invite.bannerText", {
+        inviter, username: preview.inviter_username || "",
+        person: preview.person_name || "", tree: preview.tree_name || "",
+      }))}</p>` +
+      (view === "login"
+        ? `<p>${esc(t("invite.bannerLogin"))}</p>` : "");
+  }
+  banner.innerHTML = `<div class="invite-card">
+      <h2>${esc(t("invite.bannerTitle"))}</h2>
+      ${body}
+      ${state.inviteMessage
+        ? `<p class="message error">${esc(state.inviteMessage)}</p>` : ""}
+      <div class="row">
+        ${view === "accept" ? `
+          <button class="primary" id="inviteAcceptBtn" type="button">
+            ${esc(t("invite.accept"))}</button>
+          <button class="danger" id="inviteDeclineBtn" type="button">
+            ${esc(t("invite.decline"))}</button>` : ""}
+        <button id="inviteDismissBtn" type="button">
+          ${esc(t("invite.dismiss"))}</button>
+      </div>
+    </div>`;
+  banner.hidden = false;
+  $("inviteAcceptBtn")?.addEventListener("click", acceptInvitation);
+  $("inviteDeclineBtn")?.addEventListener("click", declineInvitation);
+  $("inviteDismissBtn")?.addEventListener("click", clearInvite);
+}
+
+async function acceptInvitation() {
+  const btn = $("inviteAcceptBtn");
+  if (btn) { btn.disabled = true; btn.textContent = t("invite.accepting"); }
+  try {
+    const { data, error } = await supabase.rpc("accept_invitation",
+      { p_token: state.inviteToken });
+    if (error) throw error;
+    clearInvite();
+    await refresh();
+    // Land them in the shared tree, centred on their persona.
+    const shared = state.trees.find((tree) => tree.id === data.tree_id);
+    if (shared) {
+      state.currentTree = shared;
+      await loadTreeData();
+      renderAll();
+      document.querySelector('[data-view="tree"]')?.click();
+      resetExpansion();
+      await flyToPerson(data.person_id);
+    }
+    appSay(t(data.connection_created
+      ? "invite.acceptedConnected" : "invite.accepted",
+      { person: data.person_name }));
+  } catch (e) {
+    state.inviteMessage = e.message;
+    renderInviteBanner();
+  }
+}
+
+async function declineInvitation() {
+  try {
+    const { error } = await supabase.rpc("decline_invitation",
+      { p_token: state.inviteToken });
+    if (error) throw error;
+    clearInvite();
+    appSay(t("invite.declined"));
+  } catch (e) {
+    state.inviteMessage = e.message;
+    renderInviteBanner();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Auth
 // ---------------------------------------------------------------------------
 function setAuthMode(mode) {
@@ -2300,6 +2623,7 @@ async function handleAuth(event) {
       }
     }
     await refresh();
+    await loadInvitePreview();
   } catch (e) { say("authMessage", e.message, true); }
 }
 
@@ -2344,6 +2668,7 @@ async function handleResetPassword(event) {
     history.replaceState(null, "", window.location.pathname);
     await refresh();
     appSay(t("auth.passwordUpdated"));
+    await loadInvitePreview();
   } catch (e) { say("resetMessage", e.message, true); }
 }
 
@@ -2357,6 +2682,7 @@ async function logout() {
   state.user = null; state.profile = null; state.trees = [];
   state.currentTree = null;
   renderAll();
+  renderInviteBanner();
 }
 
 // ---------------------------------------------------------------------------
@@ -2552,6 +2878,7 @@ function wire() {
 }
 
 async function init() {
+  captureInviteToken();
   wire();
   applyLanguage(getLanguage(), { rerender: false });
   setAuthMode("login");
@@ -2566,7 +2893,8 @@ async function init() {
       if (event === "PASSWORD_RECOVERY") { showResetForm(); return; }
       if (!state.user) renderAll();
     });
-    if (window.location.hash.includes("type=recovery")) showResetForm();
+    if (window.location.hash.includes("type=recovery") ||
+        window.location.hash.includes("type=invite")) showResetForm();
   } else if (demo?.user) {
     state.user = demo.user;
   }
@@ -2579,6 +2907,7 @@ async function init() {
   } else {
     renderAll();
   }
+  await loadInvitePreview();
 }
 
 init();

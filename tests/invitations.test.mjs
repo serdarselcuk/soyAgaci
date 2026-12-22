@@ -1,0 +1,72 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  validateEmail, buildAcceptUrl, parseInviteToken, mailtoLink,
+  effectiveInviteStatus, invitePreviewState,
+} from "../invitations.js";
+
+test("validateEmail normalises and rejects junk", () => {
+  assert.equal(validateEmail("  Ayse@Example.COM "), "ayse@example.com");
+  assert.equal(validateEmail("not-an-email"), null);
+  assert.equal(validateEmail("a@b"), null);
+  assert.equal(validateEmail("a b@c.com"), null);
+  assert.equal(validateEmail(""), null);
+  assert.equal(validateEmail(null), null);
+  assert.equal(validateEmail(`${"a".repeat(250)}@x.co`), null);
+});
+
+test("buildAcceptUrl sets the token and drops the hash", () => {
+  assert.equal(
+    buildAcceptUrl("https://serdarselcuk.github.io/soyAgaci/", "abc123"),
+    "https://serdarselcuk.github.io/soyAgaci/?invite=abc123");
+  assert.equal(
+    buildAcceptUrl("http://localhost:8000/index.html#access_token=x", "t"),
+    "http://localhost:8000/index.html?invite=t");
+});
+
+test("parseInviteToken reads only plausible tokens", () => {
+  const token = "a".repeat(64);
+  assert.equal(parseInviteToken(`?invite=${token}`), token);
+  assert.equal(parseInviteToken(`invite=${token}&x=1`), token);
+  assert.equal(parseInviteToken("?invite=short"), null);
+  assert.equal(parseInviteToken("?invite=<script>alert(1)</script>"), null);
+  assert.equal(parseInviteToken(""), null);
+  assert.equal(parseInviteToken(null), null);
+});
+
+test("mailtoLink encodes subject and body", () => {
+  const link = mailtoLink("a@b.com", "Soy Ağacı daveti",
+    "Merhaba,\nhttps://example.com/?invite=x&y=1");
+  assert.ok(link.startsWith("mailto:a%40b.com?subject="));
+  assert.ok(link.includes(encodeURIComponent("Soy Ağacı daveti")));
+  assert.ok(link.includes(encodeURIComponent("invite=x&y=1")));
+});
+
+test("effectiveInviteStatus expires pending invitations lazily", () => {
+  const now = Date.parse("2026-12-22T00:00:00Z");
+  assert.equal(effectiveInviteStatus(
+    { status: "pending", expires_at: "2026-12-21T00:00:00Z" }, now),
+    "expired");
+  assert.equal(effectiveInviteStatus(
+    { status: "pending", expires_at: "2027-01-21T00:00:00Z" }, now),
+    "pending");
+  assert.equal(effectiveInviteStatus(
+    { status: "accepted", expires_at: "2020-01-01T00:00:00Z" }, now),
+    "accepted");
+  assert.equal(effectiveInviteStatus(null, now), null);
+});
+
+test("invitePreviewState maps preview + login to banner state", () => {
+  assert.equal(invitePreviewState(null, { loggedIn: true }), "invalid");
+  assert.equal(invitePreviewState({ found: false }, {}), "invalid");
+  assert.equal(invitePreviewState(
+    { found: true, status: "expired" }, { loggedIn: true }), "expired");
+  assert.equal(invitePreviewState(
+    { found: true, status: "accepted" }, { loggedIn: true }), "already");
+  assert.equal(invitePreviewState(
+    { found: true, status: "revoked" }, { loggedIn: false }), "already");
+  assert.equal(invitePreviewState(
+    { found: true, status: "pending" }, { loggedIn: false }), "login");
+  assert.equal(invitePreviewState(
+    { found: true, status: "pending" }, { loggedIn: true }), "accept");
+});

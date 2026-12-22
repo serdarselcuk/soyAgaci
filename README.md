@@ -72,6 +72,8 @@ connection request so the accept flow can be tried end to end.
 | `partnerships` | Spouse/partner links within a tree |
 | `connection_requests` | A → B requests; recipient fills in their tree/persona + relationship |
 | `tree_connections` | Confirmed persona-to-persona links between two trees |
+| `change_requests` | Proposed edits to shared personas, awaiting the other user's approval |
+| `invitations` | Email invitations from a node (token hash only, 30-day expiry) |
 
 The old Excel columns map onto `persons` (`Adi/Soyadi`, `Dogum Tarihi/Yeri`,
 `Olum Tarihi`, `Telefon`, `Email`, `Fotograf`, `Nesil`); `Esi` (spouse) and
@@ -177,6 +179,10 @@ the migration makes the rule enforceable.
   migration
 - `supabase/change-requests.sql` — change-approval migration
 - `supabase/functions/login/index.ts` — username-login Edge Function
+- `invitations.js` — pure invitation helpers (email validation, accept
+  links, preview state), unit-tested in `tests/invitations.test.mjs`
+- `supabase/invitations.sql` — email-invitation migration
+- `supabase/functions/invite/index.ts` — invitation email Edge Function
 - `supabase/schema.sql` — the full database: tables, RLS policies,
   triggers, RPCs (`create_family_tree`, `accept_connection_request`,
   `revoke_tree_connection`), private photo bucket
@@ -269,3 +275,77 @@ Limitations (v1):
   provenance notes the Excel importer writes), tree names and request
   messages stay exactly as entered. Demo-mode seed data is created in
   whichever language is active when the demo account is created.
+
+## Email invitations from a node
+
+Click a person in your tree → **Details** → **Invite by email** (tree
+owner only, and only while that persona isn't linked to a user yet;
+the email field is prefilled from the person's record). They receive
+an accept link valid for **30 days**. The landing page shows who
+invited them and as whom, before login; they log in or sign up **with
+the invited email** and accept. Accepting, atomically:
+
+1. links their account to that persona (`persons.linked_user_id`),
+2. shares your tree with them as a **viewer** (`tree_members`), and
+3. if they already own a tree with a "this is me" persona, records a
+   `same_person` **tree connection** between the two personas/trees.
+   Without their own tree/me yet, 1+2 still complete the connection;
+   the tree-to-tree link can be made later.
+
+They land in your shared tree, centred on their persona. Sent
+invitations (person, email, status, expiry) are listed in the
+**Connections** tab, where pending ones can be revoked. The accept
+link is shown **only when the invitation is created** — the database
+stores just its SHA-256 hash — so revoke and re-invite to get a new
+link. Re-inviting the same person+email supersedes the old link, and
+each user may have at most 20 pending invitations. Demo mode explains
+that invitations need the live app.
+
+### How the email is sent
+
+The `invite` Edge Function
+([`supabase/functions/invite/index.ts`](supabase/functions/invite/index.ts))
+verifies the caller, creates the invitation as them, then:
+
+- if the **`RESEND_API_KEY`** secret is set, sends a Turkish/English
+  email via [Resend](https://resend.com) (set **`INVITE_FROM`** to a
+  verified-domain sender; works for people who already have accounts);
+- otherwise uses Supabase Auth `inviteUserByEmail`, which creates the
+  account and emails a set-password link landing on the accept URL.
+  If that email **already has an account**, no email is sent and the
+  UI shows a copyable accept link + "open in my email app" instead.
+- If the function isn't deployed at all, the UI falls back to the
+  `create_invitation` RPC directly and shows the same copy-link.
+
+Optional **`SITE_URL`** secret overrides the accept-link base
+(default `https://serdarselcuk.github.io/soyAgaci/`; localhost origins
+are honoured for testing, other origins are ignored so invitations
+can't become phishing links).
+
+### Deploy steps for existing databases
+
+1. Run [`supabase/change-requests.sql`](supabase/change-requests.sql)
+   first if you haven't (invitations extend its guard/profile
+   functions), then
+   [`supabase/invitations.sql`](supabase/invitations.sql) once in the
+   SQL Editor (fresh installs get both from `schema.sql`).
+2. Deploy the Edge Function: Dashboard → **Edge Functions → Deploy a
+   new function**, name it exactly `invite`, paste
+   `supabase/functions/invite/index.ts`, deploy, and leave **Verify
+   JWT ON** (unlike `login`, callers are signed in). Or CLI:
+   `supabase functions deploy invite`.
+3. Optional: set `RESEND_API_KEY` (+ `INVITE_FROM`) under
+   **Edge Functions → Secrets** for branded TR/EN invitation email
+   that also reaches existing users.
+4. **Authentication → URL Configuration** must include the site:
+   Site URL `https://serdarselcuk.github.io/soyAgaci/` and redirect
+   URL `https://serdarselcuk.github.io/soyAgaci/**` — Supabase invite
+   and confirmation emails land there.
+
+Limitations (v1): the invited email must match the account email
+exactly (no forwarding to a different address); if signup requires
+email confirmation and the confirmation link opens in a different
+browser/tab, the accept link must be opened again after login (it
+stays valid); the Supabase-sent invite email uses the dashboard
+template language, while the Resend email follows the inviter's
+in-app language.

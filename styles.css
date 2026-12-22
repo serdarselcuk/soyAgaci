@@ -171,3 +171,25 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .change-photo-preview { width: 96px; height: 96px; border-radius: 50%;
   object-fit: cover; border: 3px solid #d9a441; display: block;
   margin: .5rem 0; }
+
+/* Email invitations */
+.invite-banner { background: #fdf3d7; border-bottom: 1px solid var(--accent);
+  padding: .9rem 1rem; }
+.invite-banner .invite-card { max-width: 720px; margin: 0 auto; }
+.invite-banner h2 { margin: 0 0 .3rem; font-size: 1.1rem; }
+.invite-banner p { margin: .25rem 0; }
+.invite-banner .row { display: flex; gap: .5rem; flex-wrap: wrap;
+  margin-top: .6rem; }
+.invite-block { margin-top: .9rem; border-top: 1px solid var(--line);
+  padding-top: .7rem; }
+.invite-block h4 { margin: 0 0 .35rem; }
+.invite-form { display: flex; gap: .45rem; }
+.invite-form input { margin-top: 0; flex: 1; }
+.invite-result { margin-top: .55rem; font-size: .92rem; }
+.invite-result .row { display: flex; gap: .45rem; flex-wrap: wrap;
+  margin-top: .45rem; }
+.invite-link { width: 100%; margin-top: .4rem; }
+a.button { font: inherit; border: 1px solid var(--line); background: var(--card);
+  color: var(--ink); border-radius: 10px; padding: .5rem .9rem;
+  text-decoration: none; display: inline-block; }
+a.button:hover { border-color: var(--green-2); }
