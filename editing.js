@@ -24,7 +24,24 @@ const cleanText = (v) => String(v ?? "").trim();
 // Normalise + validate an edit-form values object. Returns
 // { ok, errors: [..], values } where values only carries editable fields,
 // dates/gender/generation are null when blank, is_living is boolean.
-export function validatePersonEdit(input = {}) {
+const VALIDATION_MESSAGES = {
+  "edit.generationInvalid":
+    "Generation must be a whole number between 1 and 99.",
+  "edit.genderInvalid": "Gender is not a valid choice.",
+  "edit.birthDateInvalid": "Birth date is not a valid date.",
+  "edit.deathDateInvalid": "Death date is not a valid date.",
+  "edit.firstNameEmpty": "First name cannot be empty.",
+  "edit.emailInvalid": "Email does not look like an email address.",
+  "edit.deathBeforeBirth": "Death date cannot be before birth date.",
+  "edit.livingWithDeath":
+    "A living person cannot have a death date — untick “living” or clear the date.",
+};
+
+// translate(key) localises validation errors; default is English so
+// existing callers/tests are unchanged. app.js passes i18n's t().
+export function validatePersonEdit(input = {},
+                                   translate = (key) =>
+                                     VALIDATION_MESSAGES[key] || key) {
   const errors = [];
   const values = {};
   for (const field of EDITABLE_FIELDS) {
@@ -38,36 +55,37 @@ export function validatePersonEdit(input = {}) {
       } else {
         const n = Number(raw);
         if (!Number.isInteger(n) || n < 1 || n > 99) {
-          errors.push("Generation must be a whole number between 1 and 99.");
+          errors.push(translate("edit.generationInvalid"));
         } else values.generation = n;
       }
     } else if (field === "gender") {
       const g = cleanText(raw).toLowerCase();
       if (!g) values.gender = null;
-      else if (!GENDERS.includes(g)) errors.push("Gender is not a valid choice.");
+      else if (!GENDERS.includes(g)) errors.push(translate("edit.genderInvalid"));
       else values.gender = g;
     } else if (field === "birth_date" || field === "death_date") {
       const d = cleanText(raw);
       if (!d) values[field] = null;
       else if (!DATE_RE.test(d) || Number.isNaN(Date.parse(d))) {
-        errors.push(`${field === "birth_date" ? "Birth" : "Death"} date is not a valid date.`);
+        errors.push(translate(field === "birth_date"
+          ? "edit.birthDateInvalid" : "edit.deathDateInvalid"));
       } else values[field] = d;
     } else {
       values[field] = cleanText(raw);
     }
   }
   if ("first_name" in values && !values.first_name) {
-    errors.push("First name cannot be empty.");
+    errors.push(translate("edit.firstNameEmpty"));
   }
   if (values.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(values.email)) {
-    errors.push("Email does not look like an email address.");
+    errors.push(translate("edit.emailInvalid"));
   }
   if (values.birth_date && values.death_date &&
       values.death_date < values.birth_date) {
-    errors.push("Death date cannot be before birth date.");
+    errors.push(translate("edit.deathBeforeBirth"));
   }
   if (values.is_living && values.death_date) {
-    errors.push("A living person cannot have a death date — untick “living” or clear the date.");
+    errors.push(translate("edit.livingWithDeath"));
   }
   return { ok: errors.length === 0, errors, values };
 }

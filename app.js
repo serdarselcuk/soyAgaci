@@ -4,15 +4,18 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222b";
-import { classifyIdentifier } from "./identifier.js?v=20261222b";
+  from "./importer.js?v=20261222c";
+import { classifyIdentifier } from "./identifier.js?v=20261222c";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222b";
-import { nodeInteraction } from "./interaction.js?v=20261222b";
+  from "./tree3d.js?v=20261222c";
+import { nodeInteraction } from "./interaction.js?v=20261222c";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222b";
+  from "./editing.js?v=20261222c";
+import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
+         formatDate, formatDateTime, formatNumber }
+  from "./i18n.js?v=20261222c";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -21,11 +24,18 @@ const $ = (id) => document.getElementById(id);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fullName = (p) => p ? `${p.first_name || ""} ${p.last_name || ""}`.trim() : "";
-const RELATIONSHIP_LABELS = {
-  same_person: "the same person as", parent_of: "parent of",
-  child_of: "child of", spouse_of: "spouse of", sibling_of: "sibling of",
-  cousin_of: "cousin of", other: "related to",
-};
+const relLabel = (type) =>
+  ["same_person", "parent_of", "child_of", "spouse_of", "sibling_of",
+   "cousin_of", "other"].includes(type) ? t(`rel.${type}`) : type;
+const statusLabel = (status) =>
+  ["pending", "approved", "rejected", "cancelled", "accepted",
+   "declined", "active", "revoked"].includes(status)
+    ? t(`status.${status}`) : status;
+const visibilityLabel = (v) =>
+  ["private", "shared", "public"].includes(v) ? t(`visibility.${v}`) : v;
+const genderLabel = (g) =>
+  ["female", "male", "other", "unknown"].includes(g)
+    ? t(`gender.${g}`) : g;
 
 let supabase = null;
 const state = {
@@ -46,7 +56,70 @@ function say(id, text, isError = false) {
   el.textContent = text || "";
   el.classList.toggle("error", isError);
 }
-const appSay = (t, e) => say("appMessage", t, e);
+const appSay = (text, e) => say("appMessage", text, e);
+
+// --- Language preference ---------------------------------------------------
+// Resolution: profile preference > localStorage > browser language.
+// localStorage always persists the choice; logged-in users also save it
+// to profiles.preferred_language (best effort: the UI keeps working
+// before supabase/language-preference.sql has been run).
+const LANG_KEY = "soyAgaciLanguage";
+const storedLanguage = () => {
+  try { return localStorage.getItem(LANG_KEY); } catch { return null; }
+};
+setLanguage(resolveLanguage({
+  storedLanguage: storedLanguage(),
+  browserLanguage: navigator.language,
+}));
+
+function applyLanguage(language, { rerender = true } = {}) {
+  setLanguage(language);
+  document.documentElement.lang = getLanguage();
+  document.title = t("app.title");
+  applyTranslations(document);
+  document.querySelectorAll("[data-lang]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.lang === getLanguage()));
+  const importName = $("importTreeName");
+  if (importName && ["Imported family tree",
+      "İçe aktarılan aile ağacı"].includes(importName.value.trim())) {
+    importName.value = t("import.defaultTreeName");
+  }
+  setAuthMode(state.authMode);
+  if (!rerender) return;
+  const wasEditing = state.detailsOpen &&
+    document.getElementById("detailsEditForm") &&
+    !document.getElementById("detailsEditForm").hidden;
+  renderAll();
+  if (state.detailsOpen && state.detailsPersonId) {
+    openPersonDetails(state.detailsPersonId);
+    if (wasEditing) $("detailsEditForm").hidden = false;
+  }
+  if (importPlan) renderImportPreview();
+  updateImportGate();
+}
+
+async function saveLanguagePreference(language) {
+  try { localStorage.setItem(LANG_KEY, language); } catch { /* private mode */ }
+  if (!state.user) return;
+  if (!isLive) {
+    if (demo?.profile) {
+      demo.profile.preferred_language = language;
+      demoSave(demo);
+    }
+    return;
+  }
+  if (state.profile) state.profile.preferred_language = language;
+  // Ignore errors: column may not exist until the migration runs.
+  const { error } = await supabase.from("profiles")
+    .update({ preferred_language: language }).eq("id", state.user.id);
+  if (error) console.warn("Language preference not saved to profile:", error);
+}
+
+async function switchLanguage(language) {
+  if (language === getLanguage()) return;
+  applyLanguage(language);
+  await saveLanguagePreference(language);
+}
 // One OWNED tree per user; trees shared with you don't count.
 const ownTree = () =>
   state.trees.find((t) => t.owner_id === state.user?.id) || null;
@@ -59,8 +132,8 @@ const isOwnCurrentTree = () =>
 // by birth year / generation / short id).
 function personOptionLabel(person) {
   const bits = [];
-  if (person.birth_date) bits.push(`b. ${person.birth_date.slice(0, 4)}`);
-  if (person.generation) bits.push(`gen ${person.generation}`);
+  if (person.birth_date) bits.push(t("person.bornShort", { year: person.birth_date.slice(0, 4) }));
+  if (person.generation) bits.push(t("person.genShort", { generation: person.generation }));
   const dupes = state.persons.filter(
     (p) => fullName(p) === fullName(person)).length;
   if (dupes > 1 && !bits.length) bits.push(`#${String(person.id).slice(0, 6)}`);
@@ -104,20 +177,21 @@ function demoSeed(email, username, displayName) {
   return {
     user: { id: uid, email },
     profile: { id: uid, username: username || "demo_user",
-               display_name: displayName || "Demo User", is_discoverable: true },
+               display_name: displayName || t("demo.user"), is_discoverable: true,
+               preferred_language: getLanguage() },
     otherUsers: [{ id: cousinId, username: "demo_cousin",
-                   display_name: "Demo Cousin", is_discoverable: true }],
+                   display_name: t("demo.cousin"), is_discoverable: true }],
     trees: [
-      { id: treeId, owner_id: uid, name: "My family (demo)",
+      { id: treeId, owner_id: uid, name: t("demo.myTree"),
         description: "", visibility: "private", root_person_id: rootId },
-      { id: cousinTreeId, owner_id: cousinId, name: "Cousin's family (demo)",
+      { id: cousinTreeId, owner_id: cousinId, name: t("demo.cousinTree"),
         description: "", visibility: "private", root_person_id: cousinPersonaId },
     ],
     persons: [
-      person(fatherId, treeId, "Demo", "Grandfather", { birth_date: "1940-01-01" }),
+      person(fatherId, treeId, "Demo", t("demo.grandfather"), { birth_date: "1940-01-01" }),
       person(rootId, treeId, displayName?.split(" ")[0] || "Demo", "User",
              { linked_user_id: uid }),
-      person(cousinPersonaId, cousinTreeId, "Demo", "Grandfather",
+      person(cousinPersonaId, cousinTreeId, "Demo", t("demo.grandfather"),
              { birth_date: "1940-01-01" }),
     ],
     parentChild: [{ tree_id: treeId, parent_id: fatherId, child_id: rootId }],
@@ -127,10 +201,10 @@ function demoSeed(email, username, displayName) {
       requester_tree_id: cousinTreeId, requester_person_id: cousinPersonaId,
       recipient_tree_id: null, recipient_person_id: null,
       relationship_type: "same_person", relationship_detail: "",
-      message: "Demo request: I think the grandfather in my tree is the same person as in yours.",
+      message: t("demo.requestMessage"),
       status: "pending",
-      requester_person_name: "Demo Grandfather",
-      requester_tree_name: "Cousin's family (demo)",
+      requester_person_name: `Demo ${t("demo.grandfather")}`,
+      requester_tree_name: t("demo.cousinTree"),
       recipient_person_name: "", recipient_tree_name: "",
       created_at: new Date().toISOString(),
     }],
@@ -146,6 +220,10 @@ let demo = isLive ? null : demoLoad();
 async function loadProfileAndTrees() {
   if (!isLive) {
     state.profile = demo.profile;
+    if (state.profile?.preferred_language &&
+        state.profile.preferred_language !== getLanguage()) {
+      applyLanguage(state.profile.preferred_language, { rerender: false });
+    }
     const owned = demo.trees.filter((t) => t.owner_id === state.user.id);
     state.trees = owned.slice(0, 1); // one tree per user
     return;
@@ -154,6 +232,16 @@ async function loadProfileAndTrees() {
     .from("profiles").select("*").eq("id", state.user.id).single();
   if (error) throw error;
   state.profile = profile;
+  // Profile preference wins over localStorage/browser; if the profile
+  // has none yet, adopt (and save) the current local choice.
+  if (profile.preferred_language) {
+    if (profile.preferred_language !== getLanguage()) {
+      applyLanguage(profile.preferred_language, { rerender: false });
+      try { localStorage.setItem(LANG_KEY, getLanguage()); } catch {}
+    }
+  } else if (storedLanguage()) {
+    saveLanguagePreference(getLanguage());
+  }
 
   const { data: memberships, error: mErr } = await supabase
     .from("tree_members").select("tree_id, role").eq("user_id", state.user.id);
@@ -191,17 +279,15 @@ async function loadPhotoUrls() {
       }
     }
     if (failed || Object.keys(state.photoUrls).length < paths.length) {
-      state.photoNotice =
-        `${paths.length} photo(s) are recorded in this tree but ` +
-        `${failed || paths.length - Object.keys(state.photoUrls).length} ` +
-        `could not be loaded from storage — check the person-photos ` +
-        `bucket / re-import with the resimler/ files.`;
+      state.photoNotice = t("tree.photoLoadFailed", {
+        total: paths.length,
+        failed: failed || paths.length - Object.keys(state.photoUrls).length,
+      });
     }
   } catch (e) {
     console.warn("Photo signed URLs failed:", e);
-    state.photoNotice =
-      `${paths.length} photo(s) are recorded in this tree but could ` +
-      `not be loaded from storage (${e.message}).`;
+    state.photoNotice = t("tree.photoLoadError",
+      { total: paths.length, error: e.message });
   }
 }
 const photoUrlFor = (person) =>
@@ -331,7 +417,7 @@ function renderSession() {
   $("sessionBox").innerHTML = state.user
     ? `<span>${esc(state.profile?.display_name || state.user.email)}
          <small>@${esc(state.profile?.username || "")}</small></span>
-       <button id="logoutBtn" type="button">Log out</button>`
+       <button id="logoutBtn" type="button">${esc(t("auth.logout"))}</button>`
     : "";
   $("logoutBtn")?.addEventListener("click", logout);
   $("authView").hidden = Boolean(state.user);
@@ -342,17 +428,17 @@ function renderSession() {
 function renderTrees() {
   const own = ownTree();
   const shared = state.trees.filter((t) => t.owner_id !== state.user.id);
-  const item = (t, label) => `
-        <li data-tree="${t.id}" class="${t.id === state.currentTree?.id ? "active" : ""}">
-          <strong>${esc(t.name)}</strong>
-          <small>${esc(t.visibility)} · ${label}</small>
+  const item = (tree, label) => `
+        <li data-tree="${tree.id}" class="${tree.id === state.currentTree?.id ? "active" : ""}">
+          <strong>${esc(tree.name)}</strong>
+          <small>${esc(visibilityLabel(tree.visibility))} · ${esc(label)}</small>
         </li>`;
   $("treeList").innerHTML = own
-    ? item(own, "yours")
-    : `<li class="muted">No tree yet — create yours, or import one.</li>`;
+    ? item(own, t("sidebar.yours"))
+    : `<li class="muted">${esc(t("sidebar.noTreeYet"))}</li>`;
   $("sharedTreesHeading").hidden = !shared.length;
   $("sharedTreeList").innerHTML =
-    shared.map((t) => item(t, "shared with you")).join("");
+    shared.map((tree) => item(tree, t("sidebar.shared"))).join("");
   document.querySelectorAll("[data-tree]").forEach((li) =>
     li.addEventListener("click", async () => {
       state.currentTree = state.trees.find((t) => t.id === li.dataset.tree);
@@ -362,22 +448,22 @@ function renderTrees() {
   // One tree per user: no "+ New" once you own one.
   $("newTreeBtn").hidden = Boolean(own);
   if (own) $("newTreeForm").hidden = true;
-  $("currentTreeName").textContent = state.currentTree?.name || "Select a tree";
+  $("currentTreeName").textContent = state.currentTree?.name || t("sidebar.selectTree");
   const photoCount = state.persons.filter((p) => p.photo_path).length;
   $("currentTreeMeta").textContent = state.currentTree
-    ? `${state.persons.length} people · ${photoCount} with photos · ` +
-      `${state.currentTree.visibility} tree`
+    ? t("sidebar.peoplePhotos", {
+        people: state.persons.length, photos: photoCount,
+        visibility: visibilityLabel(state.currentTree.visibility) })
     : "";
   renderMeBanner();
   if (state.profile) {
     $("discoverableToggle").checked = Boolean(state.profile.is_discoverable);
     const me = mePerson();
-    $("profileLine").textContent =
-      `You are @${state.profile.username}` +
-      (me && isOwnCurrentTree()
-        ? `, linked to ${fullName(me)} in your tree.`
-        : ".") +
-      ` Relatives can only request a connection while this is on.`;
+    $("profileLine").textContent = t("sidebar.profileLine", {
+      username: state.profile.username,
+      linked: me && isOwnCurrentTree()
+        ? t("sidebar.profileLinked", { name: fullName(me) }) : "",
+    });
   }
   updateImportGate();
 }
@@ -397,13 +483,10 @@ function renderMeBanner() {
   $("mePicker").hidden = !pickerOpen;
   $("meChangeBtn").hidden = !me || pickerOpen || !isOwnCurrentTree();
   $("meBannerTitle").textContent = me
-    ? `★ You are ${fullName(me)} in this tree`
-    : "Which person are you?";
+    ? t("me.youAre", { name: fullName(me) })
+    : t("me.which");
   $("meBannerText").textContent = me
-    ? "The space view starts from you. Wrong person? Change it here, " +
-      "or from anyone's Details panel."
-    : "Link your login to your person in this tree and the space view " +
-      "will start from you — parents, spouse and children around you.";
+    ? t("me.linkedText") : t("me.linkText");
 }
 
 async function setMe(personId) {
@@ -445,7 +528,7 @@ async function setMe(personId) {
     state.expansionKey = null; // re-centre the space view on me
     tree3dFramedTreeId = null;
     await refresh();
-    appSay(`★ You are ${fullName(person)} — the tree now starts from you.`);
+    appSay(t("me.linked", { name: fullName(person) }));
   } catch (e) { appSay(e.message, true); }
 }
 
@@ -460,12 +543,11 @@ function spouseNames(personId) {
 function renderTreeFallback() {
   const canvas = $("treeCanvas");
   if (!state.currentTree) {
-    canvas.innerHTML = `<p class="muted">Create a tree to get started.</p>`;
+    canvas.innerHTML = `<p class="muted">${esc(t("tree.createTreeToStart"))}</p>`;
     return;
   }
   if (!state.persons.length) {
-    canvas.innerHTML = `<p class="muted">No people yet. Add the first person
-      in the People tab.</p>`;
+canvas.innerHTML = `<p class="muted">${esc(t("tree.noPeoplePeopleTab"))}</p>`;
     return;
   }
   const byId = Object.fromEntries(state.persons.map((p) => [p.id, p]));
@@ -501,8 +583,8 @@ function renderTreeFallback() {
   }
   canvas.innerHTML = `<ul>${roots.map(node).join("")}</ul>` +
     (seen.size < state.persons.length
-      ? `<p class="muted small">${state.persons.length - seen.size} person(s) ` +
-        `not linked to a parent yet — see the People tab.</p>` : "");
+      ? `<p class="muted small">${esc(t("tree.notLinked",
+          { count: state.persons.length - seen.size }))}</p>` : "");
 }
 
 
@@ -543,9 +625,8 @@ async function renderTree() {
   const notice = $("treeNotice");
   if (!state.currentTree || !state.persons.length) {
     tree3d?.destroy(); tree3d = null;
-    stage.innerHTML = `<p class="tree-empty">${state.currentTree
-      ? "No people yet. Add the first person in the People tab, or import your Excel file."
-      : "Create your tree to get started."}</p>`;
+    stage.innerHTML = `<p class="tree-empty">${esc(state.currentTree
+      ? t("tree.noPeopleImport") : t("tree.createToStart"))}</p>`;
     $("treeCanvas").hidden = true;
     notice.textContent = "";
     return;
@@ -566,17 +647,17 @@ async function renderTree() {
     .join("");
   const photoCount = state.persons.filter((p) => p.photo_path).length;
   $("treePhotoMeta").textContent = photoCount
-    ? `${state.persons.length} people · ${photoCount} with photos.`
-    : `${state.persons.length} people · 0 with photos — no photos in ` +
-      `this tree; re-import selecting the resimler/ files to add them.`;
+    ? t("tree.photoMeta",
+        { people: state.persons.length, photos: photoCount })
+    : t("tree.photoMetaNone", { people: state.persons.length });
   $("treeCenterMe").textContent = mePerson()
-    ? "★ Center on me" : "Center on root";
+    ? t("tree.centerMe") : t("tree.centerRoot");
   if (state.activeView !== "tree") return; // lazy: build when tab shown
   if (tree3dFailed) { showTreeFallback(); return; }
   try {
     if (!tree3d) {
       if (!tree3dLoading) {
-        stage.innerHTML = `<p class="tree-empty">Loading the 3D tree…</p>`;
+        stage.innerHTML = `<p class="tree-empty">${esc(t("tree.loading"))}</p>`;
         tree3dLoading = createTree3D(stage, {
           onNodeGesture: handleNodeGesture,
         }).then((instance) => { tree3d = instance; stage.querySelector(".tree-empty")?.remove(); })
@@ -598,6 +679,7 @@ async function renderTree() {
       expandedParents: state.expandedParents,
       expandAll: state.expandAll,
       photoUrlFor,
+      labels: { you: t("person.you") },
     });
     notice.textContent = state.photoNotice || "";
     notice.classList.toggle("error", Boolean(state.photoNotice));
@@ -608,8 +690,7 @@ async function renderTree() {
   } catch (e) {
     tree3dFailed = true;
     tree3d?.destroy(); tree3d = null;
-    showTreeFallback(
-      "3D view could not load (WebGL or network) — showing the list view.");
+    showTreeFallback(t("tree.fallback"));
   }
 }
 
@@ -700,9 +781,9 @@ function applyInteraction(event) {
     } else if (action === "toggle-parents") {
       toggleParents(state.selectedPersonId);
     } else if (action === "hint-no-children") {
-      treeToast("No children in this tree");
+      treeToast(t("tree.noChildren"));
     } else if (action === "hint-no-parents") {
-      treeToast("No parents in this tree");
+      treeToast(t("tree.noParents"));
     } else if (action === "focus-gentle") {
       tree3d?.focusPerson(state.selectedPersonId, { gentle: true });
     } else if (action === "focus") {
@@ -731,11 +812,13 @@ function detailsToggleLabels(personId) {
   const parentsShown = state.expandAll ||
     state.expandedParents.has(personId);
   return {
-    children: !kids.length ? "No children"
-      : `${kidsShown ? "Hide" : "Show"} children (${kids.length})`,
+    children: !kids.length ? t("details.noChildren")
+      : t(kidsShown ? "details.hideChildren" : "details.showChildren",
+          { count: kids.length }),
     childrenDisabled: !kids.length,
-    parents: !parents.length ? "No parents"
-      : `${parentsShown ? "Hide" : "Show"} parents (${parents.length})`,
+    parents: !parents.length ? t("details.noParents")
+      : t(parentsShown ? "details.hideParents" : "details.showParents",
+          { count: parents.length }),
     parentsDisabled: !parents.length,
   };
 }
@@ -789,24 +872,24 @@ function openPersonDetails(personId) {
             ${avatarHtml(rel)}<span>${esc(fullName(rel))}</span></button>
           ${editable ? `<button type="button" class="small danger"
               data-unlink="${kind}:${rel.id}"
-              title="Remove this link (does not delete the person)">Unlink</button>` : ""}
+              title="${esc(t("details.unlinkTitle"))}">${esc(t("details.unlink"))}</button>` : ""}
         </div>`;
-      }).join("") : `<p class="muted small">None in this tree.</p>`}
+      }).join("") : `<p class="muted small">${esc(t("details.noneInTree"))}</p>`}
       ${editable ? `
         <div class="rel-add">
           <input id="relSearch-${kind}" list="relList-${kind}"
-                 placeholder="Search existing person…" autocomplete="off" />
+                 placeholder="${esc(t("details.searchExisting"))}" autocomplete="off" />
           <datalist id="relList-${kind}">${state.persons
             .filter((p) => p.id !== personId)
             .map((p) => `<option value="${esc(personOptionLabel(p))}"></option>`)
             .join("")}</datalist>
-          <button type="button" class="small" data-rel-add="${kind}">Add</button>
+          <button type="button" class="small" data-rel-add="${kind}">${esc(t("details.add"))}</button>
         </div>
         <div class="rel-new">
-          <input id="relNewFirst-${kind}" placeholder="New: first name" />
-          <input id="relNewLast-${kind}" placeholder="Last name" />
+          <input id="relNewFirst-${kind}" placeholder="${esc(t("details.newFirstName"))}" />
+          <input id="relNewLast-${kind}" placeholder="${esc(t("details.lastName"))}" />
           <button type="button" class="small" data-rel-create="${kind}">
-            Create &amp; link</button>
+            ${esc(t("details.createLink"))}</button>
         </div>` : ""}
     </div>`;
 
@@ -816,16 +899,13 @@ function openPersonDetails(personId) {
     <h2>${esc(fullName(person))}</h2>
     ${years ? `<p class="details-years">${esc(years)}</p>` : ""}
     ${person.linked_user_id === state.user?.id
-      ? `<p class="details-years you-badge">★ This is you</p>`
+      ? `<p class="details-years you-badge">${esc(t("me.thisIsYou"))}</p>`
       : isOwnCurrentTree()
         ? `<button type="button" class="primary details-me"
-             data-set-me="${person.id}">★ This is me</button>` : ""}
-    ${approverId ? `<p class="conflict-note">🔗 This person is connected
-      to <strong>${esc(approverLabel(approverId))}</strong>. Edits, photo
-      and relationship changes will be sent to them for approval instead
-      of applying straight away.</p>` : ""}
-    ${!isLive && editable ? `<p class="muted small">Demo mode: edits
-      apply locally in this browser; change approvals need the live app.</p>` : ""}
+             data-set-me="${person.id}">${esc(t("me.thisIsMeStar"))}</button>` : ""}
+    ${approverId ? `<p class="conflict-note">${esc(t("details.conflict",
+        { approver: approverLabel(approverId) }))}</p>` : ""}
+    ${!isLive && editable ? `<p class="muted small">${esc(t("details.demoNote"))}</p>` : ""}
     <div class="row details-toggle-row">
       <button type="button" id="detailsToggleChildren"
         ${toggleLabels.childrenDisabled ? "disabled" : ""}>
@@ -834,79 +914,81 @@ function openPersonDetails(personId) {
         ${toggleLabels.parentsDisabled ? "disabled" : ""}>
         ${esc(toggleLabels.parents)}</button>
     </div>
-    <p class="muted small">Tip: click ${esc(fullName(person))} again in
-      the tree to toggle children; right-click (or long-press) for
-      parents.</p>
+    <p class="muted small">${esc(t("details.tip",
+        { name: fullName(person) }))}</p>
     <dl class="details-rows">
-      ${row("Born", [person.birth_date, person.birth_place]
-        .filter(Boolean).join(" · "))}
-      ${row("Died", [person.death_date, person.death_place]
-        .filter(Boolean).join(" · "))}
-      ${row("Gender", person.gender)}
-      ${row("Maiden name", person.maiden_name)}
-      ${row("Generation", person.generation)}
-      ${row("Phone", person.phone)}
-      ${row("Email", person.email)}
-      ${row("Notes", person.notes)}
+      ${row(t("details.born"), [formatDate(person.birth_date),
+        person.birth_place].filter(Boolean).join(" · "))}
+      ${row(t("details.died"), [formatDate(person.death_date),
+        person.death_place].filter(Boolean).join(" · "))}
+      ${row(t("details.gender"),
+        person.gender ? genderLabel(person.gender) : "")}
+      ${row(t("details.maidenName"), person.maiden_name)}
+      ${row(t("details.generation"),
+        person.generation ? formatNumber(person.generation) : "")}
+      ${row(t("details.phone"), person.phone)}
+      ${row(t("details.email"), person.email)}
+      ${row(t("details.notes"), person.notes)}
     </dl>
     ${editable ? `
     <div class="details-actions">
       <div class="row">
-        <button type="button" id="detailsEditBtn">✏️ Edit info</button>
+        <button type="button" id="detailsEditBtn">${esc(t("details.editInfo"))}</button>
         <button type="button" class="danger" id="detailsDeleteBtn">
-          Delete person</button>
+          ${esc(t("details.deletePerson"))}</button>
       </div>
-      <label class="small">${person.photo_path ? "Replace photo" : "Add photo"}
+      <label class="small">${esc(person.photo_path ? t("details.replacePhoto") : t("details.addPhoto"))}
         <input id="detailsPhotoFile" type="file" accept="image/*" /></label>
       <div class="row">
         <button type="button" id="detailsPhotoBtn">
-          ${person.photo_path ? "Upload new photo" : "Upload photo"}</button>
+          ${esc(person.photo_path ? t("details.uploadNewPhoto") : t("details.uploadPhoto"))}</button>
         ${person.photo_path
           ? `<button type="button" class="danger" id="detailsPhotoRemoveBtn">
-               Remove photo</button>` : ""}
+               ${esc(t("details.removePhoto"))}</button>` : ""}
       </div>
     </div>
     <form id="detailsEditForm" class="edit-form" hidden>
-      <h4>Edit ${esc(fullName(person))}</h4>
-      <label>First name <input id="eFirst" required
+      <h4>${esc(t("details.editTitle", { name: fullName(person) }))}</h4>
+      <label>${esc(t("details.firstName"))} <input id="eFirst" required
         value="${esc(person.first_name)}" /></label>
-      <label>Last name <input id="eLast"
+      <label>${esc(t("details.lastName"))} <input id="eLast"
         value="${esc(person.last_name || "")}" /></label>
-      <label>Maiden name <input id="eMaiden"
+      <label>${esc(t("details.maidenName"))} <input id="eMaiden"
         value="${esc(person.maiden_name || "")}" /></label>
-      <label>Gender
+      <label>${esc(t("details.gender"))}
         <select id="eGender">
           <option value="">—</option>
           ${["female", "male", "other", "unknown"].map((g) =>
             `<option value="${g}" ${person.gender === g ? "selected" : ""}>
-               ${g[0].toUpperCase() + g.slice(1)}</option>`).join("")}
+               ${esc(genderLabel(g))}</option>`).join("")}
         </select></label>
-      <label>Born <input id="eBirth" type="date"
+      <label>${esc(t("details.born"))} <input id="eBirth" type="date"
         value="${esc(person.birth_date || "")}" /></label>
-      <label>Birth place <input id="eBirthPlace"
+      <label>${esc(t("details.birthPlace"))} <input id="eBirthPlace"
         value="${esc(person.birth_place || "")}" /></label>
       <label class="check"><input type="checkbox" id="eLiving"
-        ${person.is_living ? "checked" : ""} /> Living</label>
-      <label>Died <input id="eDeath" type="date"
+        ${person.is_living ? "checked" : ""} /> ${esc(t("details.living"))}</label>
+      <label>${esc(t("details.died"))} <input id="eDeath" type="date"
         value="${esc(person.death_date || "")}" /></label>
-      <label>Death place <input id="eDeathPlace"
+      <label>${esc(t("details.deathPlace"))} <input id="eDeathPlace"
         value="${esc(person.death_place || "")}" /></label>
-      <label>Phone <input id="ePhone" value="${esc(person.phone || "")}" /></label>
-      <label>Email <input id="eEmail" type="email"
+      <label>${esc(t("details.phone"))} <input id="ePhone" value="${esc(person.phone || "")}" /></label>
+      <label>${esc(t("details.email"))} <input id="eEmail" type="email"
         value="${esc(person.email || "")}" /></label>
-      <label>Generation <input id="eGeneration" type="number" min="1" max="99"
+      <label>${esc(t("details.generation"))} <input id="eGeneration" type="number" min="1" max="99"
         value="${esc(person.generation ?? "")}" /></label>
-      <label>Notes <textarea id="eNotes" rows="3">${esc(person.notes || "")}</textarea></label>
+      <label>${esc(t("details.notes"))} <textarea id="eNotes" rows="3">${esc(person.notes || "")}</textarea></label>
       <p class="message" id="detailsEditMessage" role="status"></p>
       <div class="row">
         <button class="primary" type="submit">
-          ${approverId ? "Send change for approval" : "Save changes"}</button>
-        <button type="button" id="detailsEditCancel">Cancel</button>
+          ${esc(approverId ? t("details.sendForApproval")
+                           : t("details.saveChanges"))}</button>
+        <button type="button" id="detailsEditCancel">${esc(t("details.cancel"))}</button>
       </div>
     </form>` : ""}
-    ${relSection("Parents", "parent", graph.parentsOf.get(personId) || [])}
-    ${relSection("Spouse / partner", "spouse", graph.spousesOf.get(personId) || [])}
-    ${relSection("Children", "child", graph.childrenOf.get(personId) || [])}`;
+    ${relSection(t("details.parents"), "parent", graph.parentsOf.get(personId) || [])}
+    ${relSection(t("details.spousePartner"), "spouse", graph.spousesOf.get(personId) || [])}
+    ${relSection(t("details.children"), "child", graph.childrenOf.get(personId) || [])}`;
   $("personDetails").hidden = false;
 
   $("detailsToggleChildren").addEventListener("click", () =>
@@ -946,42 +1028,41 @@ function openPersonDetails(personId) {
       is_living: $("eLiving").checked, phone: $("ePhone").value,
       email: $("eEmail").value, notes: $("eNotes").value,
       generation: $("eGeneration").value,
-    });
+    }, t);
     if (!ok) return say("detailsEditMessage", errors.join(" "), true);
     const fields = diffPerson(person, values);
     if (!Object.keys(fields).length) {
-      return say("detailsEditMessage", "Nothing changed.");
+      return say("detailsEditMessage", t("details.nothingChanged"));
     }
     const result = await submitPersonChange({
       person, changeType: "update_person", payload: { fields },
       direct: () => directUpdatePerson(person, fields),
     });
-    if (result === "applied") appSay("Saved.");
+    if (result === "applied") appSay(t("details.saved"));
     await refreshAndReopen(personId);
   }));
 
   $("detailsPhotoBtn").addEventListener("click", guard(async () => {
     const file = $("detailsPhotoFile").files?.[0];
-    if (!file) return appSay("Choose a photo file first.", true);
+    if (!file) return appSay(t("details.choosePhotoFirst"), true);
     if (!file.type.startsWith("image/")) {
-      return appSay("That file is not an image.", true);
+      return appSay(t("details.notImage"), true);
     }
     await submitPhotoChange(person, file);
     await refreshAndReopen(personId);
   }));
   $("detailsPhotoRemoveBtn")?.addEventListener("click", guard(async () => {
-    if (!confirm(`Remove the photo of ${fullName(person)}?`)) return;
+    if (!confirm(t("details.confirmRemovePhoto", { name: fullName(person) }))) return;
     await submitRemovePhoto(person);
     await refreshAndReopen(personId);
   }));
 
   $("detailsDeleteBtn").addEventListener("click", guard(async () => {
     if (person.linked_user_id === state.user.id) {
-      return appSay("This is you — link your account to someone else " +
-        "(★ This is me on another person) before deleting.", true);
+      return appSay(t("details.deleteMeGuard"), true);
     }
-    if (!confirm(`Delete ${fullName(person)} from this tree? ` +
-        `Their parent/child/spouse links are removed too.`)) return;
+    if (!confirm(t("details.confirmDelete",
+        { name: fullName(person) }))) return;
     // Deleting also unlinks relatives; if any of them is shared, the
     // deletion needs that user's approval (server derives approver).
     const relativeIds = [
@@ -996,9 +1077,9 @@ function openPersonDetails(personId) {
       await createChangeRequest({
         anchor: person, changeType: "delete_person", payload: {},
       });
-      appSay(`Deleting ${fullName(person)} also unlinks ` +
-        `${fullName(sharedRelative)}, who is connected to ` +
-        `${approverLabel(approverFor(sharedRelative))} — sent for approval.`);
+      appSay(t("details.deleteUnlinksShared", {
+        name: fullName(person), relative: fullName(sharedRelative),
+        approver: approverLabel(approverFor(sharedRelative)) }));
       await refreshAndReopen(personId);
       return;
     }
@@ -1007,7 +1088,7 @@ function openPersonDetails(personId) {
       direct: () => directDeletePerson(person),
     });
     if (result === "applied") {
-      appSay(`${fullName(person)} deleted.`);
+      appSay(t("details.deleted", { name: fullName(person) }));
       state.selectedPersonId = null;
       state.detailsOpen = false;
       state.detailsPersonId = null;
@@ -1019,25 +1100,25 @@ function openPersonDetails(personId) {
   }));
 
   const checkLink = (kind, related) => {
-    if (related.id === personId) throw new Error("Pick a different person.");
+    if (related.id === personId) throw new Error(t("details.pickDifferent"));
     if (kind === "parent" &&
         wouldCreateCycle(state.parentChild, related.id, personId)) {
-      throw new Error("That would create a cycle in the family tree.");
+      throw new Error(t("details.cycle"));
     }
     if (kind === "child" &&
         wouldCreateCycle(state.parentChild, personId, related.id)) {
-      throw new Error("That would create a cycle in the family tree.");
+      throw new Error(t("details.cycle"));
     }
     const existing = kind === "parent"
       ? (graph.parentsOf.get(personId) || []).includes(related.id)
       : kind === "child"
         ? (graph.childrenOf.get(personId) || []).includes(related.id)
         : (graph.spousesOf.get(personId) || []).includes(related.id);
-    if (existing) throw new Error("That link already exists.");
+    if (existing) throw new Error(t("details.linkExists"));
   };
   const afterLink = async (kind, result) => {
     if (result === "applied") {
-      appSay("Link added.");
+      appSay(t("details.linkAdded"));
       if (kind === "child") state.expanded.add(personId);
       if (kind === "parent") state.expandedParents.add(personId);
     }
@@ -1049,11 +1130,11 @@ function openPersonDetails(personId) {
       const [kind, relatedId] = b.dataset.unlink.split(":");
       const related = graph.byId.get(relatedId);
       if (!related) return;
-      if (!confirm(`Remove the link between ${fullName(person)} and ` +
-          `${fullName(related)}? Neither person is deleted.`)) return;
+      if (!confirm(t("details.confirmUnlink", {
+          name: fullName(person), related: fullName(related) }))) return;
       const result = await submitRelationshipChange(
         `remove_${kind}`, person, related);
-      if (result === "applied") appSay("Link removed.");
+      if (result === "applied") appSay(t("details.linkRemoved"));
       await refreshAndReopen(personId);
     })));
 
@@ -1062,7 +1143,7 @@ function openPersonDetails(personId) {
       const kind = b.dataset.relAdd;
       const related = findPersonByLabel($(`relSearch-${kind}`).value);
       if (!related) {
-        return appSay("Pick a person from the search list first.", true);
+        return appSay(t("details.pickFromSearch"), true);
       }
       checkLink(kind, related);
       const result = await submitRelationshipChange(
@@ -1075,13 +1156,13 @@ function openPersonDetails(personId) {
       const kind = b.dataset.relCreate;
       const first = $(`relNewFirst-${kind}`).value.trim();
       const last = $(`relNewLast-${kind}`).value.trim();
-      if (!first) return appSay("Give the new person a first name.", true);
+      if (!first) return appSay(t("details.giveFirstName"), true);
       const related = await createPersonInline(first, last);
       const result = await submitRelationshipChange(
         `add_${kind}`, person, related);
       if (result === "requested") {
-        appSay(`${fullName(related)} was created; the link itself ` +
-          `waits for approval.`);
+        appSay(t("details.createdLinkWaits",
+          { name: fullName(related) }));
       }
       await afterLink(kind, result);
     })));
@@ -1112,7 +1193,7 @@ async function searchPerson() {
   if (!$("treeSearch").value.trim()) return;
   const match = findPersonByLabel($("treeSearch").value);
   if (!match) {
-    say("treeNotice", `Nobody matching “${$("treeSearch").value}”.`, true);
+    say("treeNotice", t("tree.nobodyMatching", { query: $("treeSearch").value }), true);
     return;
   }
   say("treeNotice", "");
@@ -1145,7 +1226,7 @@ const usernameFor = (userId) =>
   state.profilesById[userId]?.username || null;
 const approverLabel = (userId) => {
   const username = usernameFor(userId);
-  return username ? `@${username}` : "another user";
+  return username ? `@${username}` : t("change.anotherUser");
 };
 
 async function createChangeRequest({ anchor, changeType, payload, related }) {
@@ -1161,8 +1242,7 @@ async function createChangeRequest({ anchor, changeType, payload, related }) {
   if (error) {
     if (error.code === "PGRST202" ||
         /create_change_request|schema cache|not find/i.test(error.message || "")) {
-      throw new Error("Change approvals are not set up yet — run " +
-        "supabase/change-requests.sql in the Supabase SQL Editor, then retry.");
+      throw new Error(t("change.notSetUp"));
     }
     throw error;
   }
@@ -1178,8 +1258,8 @@ async function submitPersonChange({ person, changeType, payload = {},
     return "applied";
   }
   await createChangeRequest({ anchor: person, changeType, payload, related });
-  appSay(`This person is connected to ${approverLabel(approverId)} — ` +
-    `your change was sent for their approval.`);
+  appSay(t("change.sentForApproval",
+    { approver: approverLabel(approverId) }));
   return "requested";
 }
 
@@ -1305,9 +1385,8 @@ async function submitRelationshipChange(changeType, subject, related) {
     anchor, changeType: plan.changeType,
     payload: { related_person_id: other.id }, related: other,
   });
-  appSay(`This involves a person connected to ` +
-    `${approverLabel(plan.approverId)} — your change was sent for ` +
-    `their approval.`);
+  appSay(t("change.involvesSent",
+    { approver: approverLabel(plan.approverId) }));
   return "requested";
 }
 
@@ -1367,7 +1446,7 @@ async function submitPhotoChange(person, file) {
           .remove([oldPath]).catch(() => {});
       }
     }
-    appSay("Photo updated.");
+    appSay(t("change.photoUpdated"));
     return "applied";
   }
   try {
@@ -1378,8 +1457,8 @@ async function submitPhotoChange(person, file) {
       .catch(() => {});
     throw e;
   }
-  appSay(`This person is connected to ${approverLabel(approverId)} — ` +
-    `the new photo was sent for their approval.`);
+  appSay(t("change.photoSent",
+    { approver: approverLabel(approverId) }));
   return "requested";
 }
 
@@ -1400,7 +1479,7 @@ async function submitRemovePhoto(person) {
       }
     },
   });
-  if (result === "applied") appSay("Photo removed.");
+  if (result === "applied") appSay(t("change.photoRemoved"));
   return result;
 }
 
@@ -1410,23 +1489,24 @@ function changeRequestCard(r, incoming) {
   const other = state.profilesById[otherId]
     ? `${esc(state.profilesById[otherId].display_name)} ` +
       `(@${esc(state.profilesById[otherId].username)})`
-    : "Another user";
+    : t("conn.anotherUser");
   const photoPath = r.change_type === "set_photo"
     ? r.payload?.photo_path : null;
   return `<div class="request">
-    <strong>${incoming ? "From" : "To"} ${other}</strong>
+    <strong>${t(incoming ? "change.from" : "change.to", { name: other })}</strong>
     <div>${esc(r.summary)}</div>
-    <div class="small muted">Status: ${esc(r.status)} ·
-      ${esc(new Date(r.created_at).toLocaleString())}</div>
+    <div class="small muted">${esc(t("change.status",
+        { status: statusLabel(r.status) }))} ·
+      ${esc(formatDateTime(r.created_at))}</div>
     ${incoming && r.status === "pending" && photoPath
       ? `<img class="change-photo-preview" data-change-photo="${esc(photoPath)}"
-           alt="Proposed new photo" />` : ""}
+           alt="${esc(t("change.proposedPhotoAlt"))}" />` : ""}
     ${incoming && r.status === "pending" ? `<div class="row">
-        <button class="primary" data-change-approve="${r.id}" type="button">Approve</button>
-        <button class="danger" data-change-reject="${r.id}" type="button">Reject</button>
+        <button class="primary" data-change-approve="${r.id}" type="button">${esc(t("change.approve"))}</button>
+        <button class="danger" data-change-reject="${r.id}" type="button">${esc(t("change.reject"))}</button>
       </div>` : ""}
     ${!incoming && r.status === "pending"
-      ? `<div class="row"><button data-change-cancel="${r.id}" type="button">Cancel request</button></div>`
+      ? `<div class="row"><button data-change-cancel="${r.id}" type="button">${esc(t("change.cancelRequest"))}</button></div>`
       : ""}
   </div>`;
 }
@@ -1441,7 +1521,7 @@ async function loadChangePhotoPreviews() {
       if (data?.signedUrl) state.changePhotoUrls[path] = data.signedUrl;
     }
     if (state.changePhotoUrls[path]) img.src = state.changePhotoUrls[path];
-    else img.alt = "Photo preview unavailable";
+    else img.alt = t("change.photoPreviewUnavailable");
   }
 }
 
@@ -1453,10 +1533,9 @@ async function answerChangeRequest(requestId, action) {
     const { error } = await supabase.rpc(rpc, { p_request_id: requestId });
     if (error) throw error;
     await refresh();
-    appSay(action === "approve"
-      ? "Change approved and applied in their tree."
-      : action === "reject" ? "Change request rejected."
-      : "Change request cancelled.");
+    appSay(t(action === "approve" ? "change.approvedApplied"
+      : action === "reject" ? "change.rejected"
+      : "change.cancelled"));
   } catch (e) { appSay(e.message, true); }
 }
 
@@ -1464,16 +1543,16 @@ async function answerChangeRequest(requestId, action) {
 function renderPeople() {
   const options = state.persons.map(
     (p) => `<option value="${p.id}">${esc(fullName(p))}</option>`).join("");
-  $("pParent").innerHTML = `<option value="">— none —</option>` + options;
-  $("pSpouse").innerHTML = `<option value="">— none —</option>` + options;
+  $("pParent").innerHTML = `<option value="">${esc(t("people.noneOption"))}</option>` + options;
+  $("pSpouse").innerHTML = `<option value="">${esc(t("people.noneOption"))}</option>` + options;
   $("myPersona").innerHTML = options ||
-    `<option value="">Add a person to your tree first</option>`;
+    `<option value="">${esc(t("people.addFirst"))}</option>`;
   $("peopleList").innerHTML = state.persons.length
     ? state.persons.map((p) => `<li class="person-row" data-person="${p.id}"
-        title="Open details">${avatarHtml(p)}
-        <span><strong>${esc(fullName(p))}</strong>${p.linked_user_id === state.user?.id ? ' <span class="you-badge">★ you</span>' : ""}
-        <small>${esc([p.birth_date, p.birth_place].filter(Boolean).join(" · ") || "—")}</small></span></li>`).join("")
-    : `<li class="muted">Nobody here yet.</li>`;
+        title="${esc(t("people.openDetails"))}">${avatarHtml(p)}
+        <span><strong>${esc(fullName(p))}</strong>${p.linked_user_id === state.user?.id ? ` <span class="you-badge">${esc(t("me.youBadge"))}</span>` : ""}
+        <small>${esc([formatDate(p.birth_date), p.birth_place].filter(Boolean).join(" · ") || "—")}</small></span></li>`).join("")
+    : `<li class="muted">${esc(t("people.nobodyYet"))}</li>`;
   document.querySelectorAll("[data-person]").forEach((li) =>
     li.addEventListener("click", () => openPersonDetails(li.dataset.person)));
 }
@@ -1481,24 +1560,26 @@ function renderPeople() {
 function requestCard(r, incoming) {
   const other = r.other_profile
     ? `${esc(r.other_profile.display_name)} (@${esc(r.other_profile.username)})`
-    : (incoming ? "Another user" : "The other user");
+    : (incoming ? t("conn.anotherUser") : t("conn.theOtherUser"));
   const persona = incoming ? r.requester_person_name : r.recipient_person_name;
   const tree = incoming ? r.requester_tree_name : r.recipient_tree_name;
   const rel = r.relationship_type
-    ? ` Proposed: their persona is <strong>${esc(RELATIONSHIP_LABELS[r.relationship_type] || r.relationship_type)}</strong> yours.`
+    ? ` ${esc(t("conn.proposed",
+        { relationship: relLabel(r.relationship_type) }))}`
     : "";
   return `<div class="request">
-    <strong>${incoming ? "From" : "To"} ${other}</strong>
-    <div class="small muted">Status: ${esc(r.status)}
-      ${persona ? ` · Persona: ${esc(persona)}${tree ? ` (${esc(tree)})` : ""}` : ""}</div>
+    <strong>${t(incoming ? "change.from" : "change.to", { name: other })}</strong>
+    <div class="small muted">${esc(t("change.status",
+        { status: statusLabel(r.status) }))}
+      ${persona ? ` · ${esc(t("conn.persona", { name: persona }))}${tree ? ` (${esc(tree)})` : ""}` : ""}</div>
     ${r.message ? `<p>${esc(r.message)}</p>` : ""}
     ${incoming && r.status === "pending" ? `<p class="small">${rel}</p>
       <div class="row">
-        <button class="primary" data-accept="${r.id}" type="button">Define connection &amp; accept</button>
-        <button class="danger" data-decline="${r.id}" type="button">Decline</button>
+        <button class="primary" data-accept="${r.id}" type="button">${esc(t("conn.defineAccept"))}</button>
+        <button class="danger" data-decline="${r.id}" type="button">${esc(t("conn.decline"))}</button>
       </div>` : ""}
     ${!incoming && r.status === "pending"
-      ? `<div class="row"><button data-cancel="${r.id}" type="button">Cancel request</button></div>`
+      ? `<div class="row"><button data-cancel="${r.id}" type="button">${esc(t("conn.cancelRequest"))}</button></div>`
       : ""}
   </div>`;
 }
@@ -1513,16 +1594,13 @@ function renderConnections() {
   const pending = incoming.filter((r) => r.status === "pending").length +
     incomingChanges.filter((r) => r.status === "pending").length;
   $("incomingChangeRequests").innerHTML = state.changeRequestsUnavailable
-    ? `<p class="muted">Change approvals are not set up yet — run
-         <code>supabase/change-requests.sql</code> in the Supabase SQL
-         Editor.</p>`
+    ? `<p class="muted" >${t("conn.changeNotSetUp")}</p>`
     : incomingChanges.length
       ? incomingChanges.map((r) => changeRequestCard(r, true)).join("")
-      : `<p class="muted">No change requests waiting for you.</p>`;
+      : `<p class="muted">${esc(t("conn.noChangeWaiting"))}</p>`;
   $("outgoingChangeRequests").innerHTML = outgoingChanges.length
     ? outgoingChanges.map((r) => changeRequestCard(r, false)).join("")
-    : `<p class="muted">You haven't sent any change requests. Editing a
-         person connected to another user creates one.</p>`;
+    : `<p class="muted">${esc(t("conn.noChangeSent"))}</p>`;
   document.querySelectorAll("[data-change-approve]").forEach((b) =>
     b.addEventListener("click", () =>
       answerChangeRequest(b.dataset.changeApprove, "approve")));
@@ -1534,19 +1612,20 @@ function renderConnections() {
       answerChangeRequest(b.dataset.changeCancel, "cancel")));
   loadChangePhotoPreviews();
   $("pendingBadge").hidden = !pending;
-  $("pendingBadge").textContent = pending || "";
+  $("pendingBadge").textContent = pending ? formatNumber(pending) : "";
   $("incomingRequests").innerHTML = incoming.length
     ? incoming.map((r) => requestCard(r, true)).join("")
-    : `<p class="muted">No incoming requests.</p>`;
+    : `<p class="muted">${esc(t("conn.noIncoming"))}</p>`;
   $("sentRequests").innerHTML = sent.length
     ? sent.map((r) => requestCard(r, false)).join("")
-    : `<p class="muted">You haven't sent any requests.</p>`;
+    : `<p class="muted">${esc(t("conn.noSent"))}</p>`;
   $("treeConnections").innerHTML = state.connections
     .filter((c) => c.status === "active")
     .map((c) => `<div class="request">
-        🌳 <strong>${esc(c.person_a_name)}</strong> (${esc(c.tree_a_name)})
-        is ${esc(RELATIONSHIP_LABELS[c.relationship_type] || c.relationship_type)}
-        <strong>${esc(c.person_b_name)}</strong> (${esc(c.tree_b_name)})
+        🌳 ${esc(t("conn.connectedLine", {
+          personA: c.person_a_name, treeA: c.tree_a_name,
+          relationship: relLabel(c.relationship_type),
+          personB: c.person_b_name, treeB: c.tree_b_name }))}
         ${c.relationship_detail ? `<div class="small muted">${esc(c.relationship_detail)}</div>` : ""}
       </div>`).join("");
 
@@ -1572,8 +1651,7 @@ function renderAll() {
 // ---------------------------------------------------------------------------
 async function createTree(name, rootFirst, rootLast) {
   if (ownTree()) {
-    throw new Error("You already have a family tree — each user has one " +
-      "tree. Importing again replaces it.");
+    throw new Error(t("import.alreadyHaveTree"));
   }
   if (!isLive) {
     const tree = { id: crypto.randomUUID(), owner_id: state.user.id, name,
@@ -1625,20 +1703,20 @@ async function addPerson(form) {
   }
   // Parent/spouse links: if that person is shared with another user,
   // the link waits for their approval (the new person exists either way).
-  const messages = ["Person added."];
+  const messages = [t("people.added")];
   const byId = Object.fromEntries(state.persons.map((p) => [p.id, p]));
   if (form.parentId && byId[form.parentId]) {
     const result = await submitRelationshipChange(
       "add_child", byId[form.parentId], created);
     if (result === "requested") {
-      messages.push("Parent link sent for approval.");
+      messages.push(t("people.parentLinkApproval"));
     }
   }
   if (form.spouseId && byId[form.spouseId]) {
     const result = await submitRelationshipChange(
       "add_spouse", byId[form.spouseId], created);
     if (result === "requested") {
-      messages.push("Spouse link sent for approval.");
+      messages.push(t("people.spouseLinkApproval"));
     }
   }
   return messages.join(" ");
@@ -1663,7 +1741,7 @@ async function searchUsers(query) {
 async function sendRequest(recipient, myPersonId, relationship, message) {
   const mine = ownTree();
   if (!mine) {
-    throw new Error("Create your tree first — only its owner can offer it for a connection.");
+    throw new Error(t("conn.createTreeFirstOwner"));
   }
   if (!isLive) {
     const persona = state.persons.find((p) => p.id === myPersonId);
@@ -1703,7 +1781,7 @@ async function answerRequest(requestId, status) {
       if (error) throw error;
     }
     await refresh();
-    appSay(status === "declined" ? "Request declined." : "Request cancelled.");
+    appSay(t(status === "declined" ? "conn.requestDeclined" : "conn.requestCancelled"));
   } catch (e) { appSay(e.message, true); }
 }
 
@@ -1712,10 +1790,10 @@ async function openAcceptDialog(requestId) {
   const mine = ownTree() ? [ownTree()] : [];
   $("acceptTree").innerHTML = mine.length
     ? mine.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join("")
-    : `<option value="">Create your tree first</option>`;
-  $("acceptSummary").textContent =
-    `${state.accepting.requester_person_name} (in “${state.accepting.requester_tree_name}”) ` +
-    `wants to connect to a persona in your tree. You define who, and how they're related.`;
+    : `<option value="">${esc(t("conn.createTreeFirst"))}</option>`;
+  $("acceptSummary").textContent = t("conn.acceptSummary", {
+    name: state.accepting.requester_person_name,
+    tree: state.accepting.requester_tree_name });
   if (state.accepting.relationship_type) {
     $("acceptRelationship").value = state.accepting.relationship_type;
   }
@@ -1736,7 +1814,7 @@ async function fillAcceptPersonas() {
   const persons = await personsOfTree($("acceptTree").value);
   $("acceptPersona").innerHTML = persons.length
     ? persons.map((p) => `<option value="${p.id}">${esc(fullName(p))}</option>`).join("")
-    : `<option value="">No people in this tree yet</option>`;
+    : `<option value="">${esc(t("conn.noPeopleYet"))}</option>`;
 }
 
 async function acceptRequest() {
@@ -1745,7 +1823,7 @@ async function acceptRequest() {
   const relationship = $("acceptRelationship").value;
   const detail = $("acceptDetail").value.trim();
   const grantView = $("acceptGrantView").checked;
-  if (!personId) throw new Error("Add a person to your tree first, then accept.");
+  if (!personId) throw new Error(t("conn.addPersonFirstAccept"));
 
   if (!isLive) {
     const r = demo.requests.find((x) => x.id === state.accepting.id);
@@ -1794,15 +1872,13 @@ function loadSheetJs() {
     script.src = SHEETJS_URL;
     script.onload = () => window.XLSX
       ? resolve(window.XLSX)
-      : reject(new Error("Excel reader loaded but did not initialise."));
-    script.onerror = () => reject(new Error(
-      "Could not load the Excel reader from the CDN. Check your " +
-      "connection and select the file again to retry."));
+      : reject(new Error(t("import.excelReaderInit")));
+    script.onerror = () => reject(new Error(t("import.excelReaderCdn")));
     document.head.appendChild(script);
   });
 }
 
-const importSay = (t, e) => say("importStatus", t, e);
+const importSay = (text, e) => say("importStatus", text, e);
 
 // One tree per user: importing over an existing owned tree is an explicit
 // replace, gated on a confirm checkbox.
@@ -1813,8 +1889,7 @@ function updateImportGate() {
   wrap.hidden = !own;
   if (own) {
     $("importReplaceText").textContent =
-      `Replace my existing tree “${own.name}” — it and everyone in it ` +
-      `will be deleted, then this import becomes my tree.`;
+      t("import.replaceText", { name: own.name });
   } else {
     $("importReplaceConfirm").checked = false;
   }
@@ -1828,20 +1903,18 @@ async function handleImportFile(file) {
   $("importPreview").hidden = true;
   $("importReport").innerHTML = "";
   if (!file) return;
-  importSay("Reading spreadsheet…");
+  importSay(t("import.reading"));
   try {
     const XLSX = await loadSheetJs();
     const data = await file.arrayBuffer();
     const workbook = XLSX.read(data, { type: "array", cellDates: true });
     const sheet = workbook.Sheets[workbook.SheetNames[0]];
-    if (!sheet) throw new Error("The workbook has no sheets.");
+    if (!sheet) throw new Error(t("import.noSheets"));
     const grid = XLSX.utils.sheet_to_json(sheet,
       { header: 1, defval: null, raw: true });
     const headers = (grid[0] || []).map((h) => String(h ?? ""));
     if (!looksLikeLegacySheet(headers)) {
-      throw new Error(
-        "This does not look like the legacy family sheet — expected " +
-        "columns Nesil, Adi, Soyadi, Baba Adi, Anne Adi, … in row 1.");
+      throw new Error(t("import.notLegacy"));
     }
     const rows = [];
     grid.slice(1).forEach((cells, i) => {
@@ -1850,14 +1923,11 @@ async function handleImportFile(file) {
       headers.forEach((h, j) => { if (h) row[h] = cells[j] ?? null; });
       rows.push(row);
     });
-    if (!rows.length) throw new Error("No data rows found under the header.");
+    if (!rows.length) throw new Error(t("import.noRows"));
     importPlan = buildImportPlan(rows);
     renderImportPreview();
     updateImportGate();
-    importSay(isLive
-      ? "Preview ready — nothing has been written yet."
-      : "Preview ready. Demo mode can preview but not import: " +
-        "log in with a real account to write to the database.");
+    importSay(isLive ? t("import.previewReady") : t("import.previewDemo"));
   } catch (e) {
     importSay(e.message, true);
   }
@@ -1869,49 +1939,57 @@ function renderImportPreview() {
   const photoMatch = photoFiles.length
     ? matchPhotoFiles(importPlan, photoFiles) : null;
   const line = (label, value) =>
-    `<tr><td>${esc(label)}</td><td>${esc(value)}</td></tr>`;
-  const warnings = [...importPlan.warnings];
+    `<tr><td>${esc(label)}</td><td>${esc(typeof value === "number"
+      ? formatNumber(value) : value)}</td></tr>`;
+  const warnings = importPlan.warnings.map((w) => {
+    let m = /^Row (\d+): no first name/.exec(w);
+    if (m) return t("import.warnRowNoName", { row: Number(m[1]) });
+    m = /^Row (\d+): death date before birth/.exec(w);
+    if (m) return t("import.warnDeathBeforeBirth", { row: Number(m[1]) });
+    return w;
+  });
   if (s.fatherAmbiguous || s.motherAmbiguous || s.spouseAmbiguous) {
-    warnings.push(
-      `${s.fatherAmbiguous + s.motherAmbiguous + s.spouseAmbiguous} ` +
-      `name(s) matched multiple rows (namesakes); a separate person was ` +
-      `planned instead of guessing which row was meant.`);
+    warnings.push(t("import.warnAmbiguous", {
+      count: s.fatherAmbiguous + s.motherAmbiguous + s.spouseAmbiguous }));
   }
   if (s.birthYearOnly || s.birthUnknown || s.birthMalformed) {
-    warnings.push(
-      `${s.birthYearOnly} birth year(s) only, ${s.birthUnknown} unknown, ` +
-      `${s.birthMalformed} unreadable — raw values are kept in notes.`);
+    warnings.push(t("import.warnBirth", {
+      yearOnly: s.birthYearOnly, unknown: s.birthUnknown,
+      malformed: s.birthMalformed }));
   }
   if (s.deathUnknown) {
-    warnings.push(`${s.deathUnknown} person(s) marked deceased with unknown death date.`);
+    warnings.push(t("import.warnDeathUnknown", { count: s.deathUnknown }));
   }
   if (s.skippedSelfLinks || s.skippedCycleLinks) {
-    warnings.push(
-      `${s.skippedSelfLinks + s.skippedCycleLinks} link(s) skipped ` +
-      `(self-reference or cycle).`);
+    warnings.push(t("import.warnSkippedLinks",
+      { count: s.skippedSelfLinks + s.skippedCycleLinks }));
   }
   const own = ownTree();
   $("importPreview").innerHTML = `
-    <strong>Preview — importing will ${own
-      ? `REPLACE your existing tree “${esc(own.name)}” with`
-      : "create your tree"} “${esc($("importTreeName").value.trim() || "Imported family tree")}”</strong>
-    ${own ? `<p class="error">⚠️ Your current tree and everyone in it will
-      be deleted first. Tick the confirmation below to proceed.</p>` : ""}
+    <strong>${esc(own
+      ? t("import.previewReplace", { oldName: own.name,
+          newName: $("importTreeName").value.trim() ||
+            t("import.defaultTreeName") })
+      : t("import.previewCreate", {
+          newName: $("importTreeName").value.trim() ||
+            t("import.defaultTreeName") }))}</strong>
+    ${own ? `<p class="error">${esc(t("import.replaceWarning"))}</p>` : ""}
     <table>
-      ${line("Spreadsheet rows", s.rows)}
-      ${line("People from rows", s.rowPersons)}
-      ${line("Created fathers (named, no row)", s.createdFathers)}
-      ${line("Created mothers (named, no row)", s.createdMothers)}
-      ${line("Created spouses (named, no row)", s.createdSpouses)}
-      ${line("Total people to create", s.totalPersons)}
-      ${line("Parent links", s.parentLinks)}
-      ${line("Partnerships", s.partnerships)}
-      ${line("Fathers matched to a row", s.fatherMatched)}
-      ${line("Mothers matched (row or father's spouse)", s.motherMatched)}
-      ${line("Spouses matched to a row", s.spouseMatched)}
-      ${line("Photos referenced in sheet", s.photosReferenced)}
-      ${photoMatch ? line("Selected photo files matched",
-        `${photoMatch.matched.length} of ${photoFiles.length}`) : ""}
+      ${line(t("import.rows"), s.rows)}
+      ${line(t("import.peopleFromRows"), s.rowPersons)}
+      ${line(t("import.createdFathers"), s.createdFathers)}
+      ${line(t("import.createdMothers"), s.createdMothers)}
+      ${line(t("import.createdSpouses"), s.createdSpouses)}
+      ${line(t("import.totalPeople"), s.totalPersons)}
+      ${line(t("import.parentLinks"), s.parentLinks)}
+      ${line(t("import.partnerships"), s.partnerships)}
+      ${line(t("import.fathersMatched"), s.fatherMatched)}
+      ${line(t("import.mothersMatched"), s.motherMatched)}
+      ${line(t("import.spousesMatched"), s.spouseMatched)}
+      ${line(t("import.photosReferenced"), s.photosReferenced)}
+      ${photoMatch ? line(t("import.photoFilesMatched"),
+        t("import.ofCount", { matched: photoMatch.matched.length,
+          total: photoFiles.length })) : ""}
     </table>
     ${warnings.length
       ? `<ul>${warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}`;
@@ -1937,29 +2015,27 @@ async function insertChunks(table, rows, select, onProgress) {
 async function runImport() {
   if (!importPlan || importBusy) return;
   if (!isLive) {
-    importSay("Demo mode cannot import — log in with a real account " +
-      "(Supabase connected) and try again. The preview above is exact.", true);
+    importSay(t("import.demoCannot"), true);
     return;
   }
-  const treeName = $("importTreeName").value.trim() || "Imported family tree";
+  const treeName = $("importTreeName").value.trim() || t("import.defaultTreeName");
   const existing = ownTree();
   if (existing && !$("importReplaceConfirm").checked) {
-    importSay("Tick the replace confirmation first — importing will " +
-      "delete your existing tree.", true);
+    importSay(t("import.tickReplace"), true);
     return;
   }
   importBusy = true;
   $("importBtn").disabled = true;
   $("importReport").innerHTML = "";
   const plan = importPlan;
-  const progress = { stage: "creating your tree", people: 0,
+  const progress = { stage: t("import.stageCreating"), people: 0,
                      parentLinks: 0, partnerships: 0, photos: 0,
                      replaced: false };
   let tree = null;
   try {
     if (existing) {
-      progress.stage = "deleting your existing tree (replace)";
-      importSay(`Deleting your existing tree “${existing.name}”…`);
+      progress.stage = t("import.stageDeleting");
+      importSay(t("import.deletingTree", { name: existing.name }));
       const { error: delErr } = await supabase.from("family_trees")
         .delete().eq("id", existing.id).eq("owner_id", state.user.id);
       if (delErr) throw delErr;
@@ -1971,7 +2047,7 @@ async function runImport() {
     tree = await createTree(treeName, "", "");
     const treeId = tree.id;
 
-    progress.stage = "inserting people";
+    progress.stage = t("import.stagePeople");
     const personRows = plan.persons.map((p) => ({
       tree_id: treeId, created_by: state.user.id,
       first_name: p.first_name, last_name: p.last_name,
@@ -1982,32 +2058,31 @@ async function runImport() {
     }));
     const inserted = await insertChunks("persons", personRows,
       "id, legacy_id",
-      (done, total) => importSay(`Inserting people… ${done}/${total}`));
+      (done, total) => importSay(t("import.insertingPeople", { done, total })));
     progress.people = inserted.length;
     const idByLegacy = Object.fromEntries(
       inserted.map((r) => [r.legacy_id, r.id]));
     const idByKey = {};
     for (const p of plan.persons) idByKey[p.key] = idByLegacy[p.legacy_id];
     if (plan.persons.some((p) => !idByKey[p.key])) {
-      throw new Error("Some people were not returned after insert; " +
-        "stopping before linking relationships.");
+      throw new Error(t("import.peopleNotReturned"));
     }
 
-    progress.stage = "inserting parent links";
+    progress.stage = t("import.stageParentLinks");
     await insertChunks("parent_child", plan.parentLinks.map((l) => ({
       tree_id: treeId, parent_id: idByKey[l.parentKey],
       child_id: idByKey[l.childKey], created_by: state.user.id,
     })), null,
-    (done, total) => importSay(`Linking parents… ${done}/${total}`));
+    (done, total) => importSay(t("import.linkingParents", { done, total })));
     progress.parentLinks = plan.parentLinks.length;
 
-    progress.stage = "inserting partnerships";
+    progress.stage = t("import.stagePartnerships");
     await insertChunks("partnerships", plan.partnerships.map((l) => {
       const [a, b] = [idByKey[l.aKey], idByKey[l.bKey]].sort(); // schema: a < b
       return { tree_id: treeId, person_a_id: a, person_b_id: b,
                created_by: state.user.id };
     }), null,
-    (done, total) => importSay(`Linking partners… ${done}/${total}`));
+    (done, total) => importSay(t("import.linkingPartners", { done, total })));
     progress.partnerships = plan.partnerships.length;
 
     // Point the tree at its earliest-generation person (best effort).
@@ -2018,7 +2093,7 @@ async function runImport() {
 
     // Photos: match selected files to Fotograf filenames, upload to the
     // private bucket at <tree_id>/<person_id>/<filename>.
-    progress.stage = "uploading photos";
+    progress.stage = t("import.stagePhotos");
     const photoFiles = [...($("importPhotos").files || [])];
     let photoReport = "";
     if (photoFiles.length) {
@@ -2029,7 +2104,7 @@ async function runImport() {
       for (const { file, person } of matched) {
         const filename = file.name.split(/[\\/]/).pop();
         const path = `${treeId}/${idByKey[person.key]}/${filename}`;
-        importSay(`Uploading photos… ${uploaded + failures.length + 1}/${matched.length}`);
+        importSay(t("import.uploadingPhotos", { done: uploaded + failures.length + 1, total: matched.length }));
         const { error: upErr } = await supabase.storage
           .from("person-photos")
           .upload(path, file, { upsert: true, contentType: file.type || undefined });
@@ -2040,37 +2115,39 @@ async function runImport() {
         uploaded++;
       }
       progress.photos = uploaded;
-      photoReport = `<p>Photos: ${uploaded} uploaded, ` +
-        `${unmatchedFiles.length} selected file(s) matched nobody, ` +
-        `${missingFilenames.length} referenced photo(s) were not selected` +
-        `${failures.length ? `, ${failures.length} failed` : ""}.</p>`;
+      photoReport = `<p>${esc(t("import.photosReport", {
+        uploaded, unmatched: unmatchedFiles.length,
+        missing: missingFilenames.length,
+        failed: failures.length
+          ? t("import.photosFailedPart", { count: failures.length }) : "",
+      }))}</p>`;
     } else if (plan.stats.photosReferenced) {
-      photoReport = `<p>Photos: none selected ` +
-        `(${plan.stats.photosReferenced} referenced in the sheet).</p>`;
+      photoReport = `<p>${esc(t("import.photosNoneSelected",
+        { count: plan.stats.photosReferenced }))}</p>`;
     }
 
     const s = plan.stats;
     $("importReport").innerHTML = `
       <div class="import-preview">
-        <strong>Import complete 🌳</strong>
-        <p>${progress.replaced ? "Replaced your old tree with" : "Created"}
-          tree “${esc(treeName)}” with ${progress.people} people
-          (${s.rowPersons} from rows, ${s.createdFathers} created fathers,
-          ${s.createdMothers} created mothers, ${s.createdSpouses} created
-          spouses), ${progress.parentLinks} parent links and
-          ${progress.partnerships} partnerships.</p>
+        <strong>${esc(t("import.completeTitle"))}</strong>
+        <p>${esc(t(progress.replaced ? "import.completeReplaced"
+            : "import.completeCreated", {
+          name: treeName, people: progress.people,
+          rowPeople: s.rowPersons, fathers: s.createdFathers,
+          mothers: s.createdMothers, spouses: s.createdSpouses,
+          parentLinks: progress.parentLinks,
+          partnerships: progress.partnerships }))}</p>
         ${photoReport}
-        <p><strong>Next: tell the tree which person is you</strong> so
-          the space view starts from you.</p>
+        <p><strong>${esc(t("import.nextPickMe"))}</strong></p>
         <div class="row">
           <button id="importPickMeBtn" class="primary" type="button">
-            ★ Pick yourself in the tree</button>
-          <button id="importViewTreeBtn" type="button">View imported tree</button>
+            ${esc(t("import.pickYourself"))}</button>
+          <button id="importViewTreeBtn" type="button">${esc(t("import.viewTree"))}</button>
           <button id="importDeleteTreeBtn" class="danger" type="button">
-            Delete this imported tree</button>
+            ${esc(t("import.deleteImported"))}</button>
         </div>
       </div>`;
-    importSay("Import complete.");
+    importSay(t("import.complete"));
     wireImportReportButtons(treeId);
     state.currentTree = tree;
     state.expansionKey = null;
@@ -2081,22 +2158,19 @@ async function runImport() {
     // it) stays; nothing was merged into any pre-existing tree.
     $("importReport").innerHTML = `
       <div class="import-preview">
-        <strong>Import stopped while ${esc(progress.stage)}.</strong>
+        <strong>${esc(t("import.stopped", { stage: progress.stage }))}</strong>
         <p>${esc(e.message)}</p>
-        <p>Inserted so far: ${progress.people} people,
-          ${progress.parentLinks} parent links,
-          ${progress.partnerships} partnerships, ${progress.photos} photos.
-          ${tree ? `These are in your tree “${esc(treeName)}”. You can ` +
-            `delete it and retry the import.` :
-            progress.replaced ? `Your previous tree was already deleted ` +
-            `and no new tree was created — run the import again to ` +
-            `recreate your tree from the spreadsheet.` :
-            `No tree was created; your existing tree was not touched.`}</p>
+        <p>${esc(t("import.insertedSoFar", {
+            people: progress.people, parentLinks: progress.parentLinks,
+            partnerships: progress.partnerships, photos: progress.photos }))}
+          ${esc(tree ? t("import.partialInTree", { name: treeName })
+            : progress.replaced ? t("import.previousDeleted")
+            : t("import.noTreeCreated"))}</p>
         ${tree ? `<div class="row">
           <button id="importDeleteTreeBtn" class="danger" type="button">
-            Delete the partial tree</button></div>` : ""}
+            ${esc(t("import.deletePartial"))}</button></div>` : ""}
       </div>`;
-    importSay("Import failed — see the report below.", true);
+    importSay(t("import.failed"), true);
     if (tree) {
       wireImportReportButtons(tree.id);
       state.currentTree = tree;
@@ -2116,14 +2190,13 @@ function wireImportReportButtons(treeId) {
     setTimeout(() => $("meSearch")?.focus(), 350);
   });
   $("importDeleteTreeBtn")?.addEventListener("click", async () => {
-    if (!confirm("Delete this imported tree and everyone in it? " +
-                 "Uploaded photo files may remain in storage.")) return;
+    if (!confirm(t("import.confirmDeleteTree"))) return;
     try {
       const { error } = await supabase.from("family_trees")
         .delete().eq("id", treeId);
       if (error) throw error;
       $("importReport").innerHTML = "";
-      importSay("Tree deleted — you have no tree now. You can import again.");
+      importSay(t("import.treeDeleted"));
       if (state.currentTree?.id === treeId) state.currentTree = null;
       await refresh();
     } catch (e) { importSay(e.message, true); }
@@ -2139,15 +2212,15 @@ function setAuthMode(mode) {
   $("tabSignup").classList.toggle("active", mode === "signup");
   $("displayNameField").hidden = mode !== "signup";
   $("usernameField").hidden = mode !== "signup";
-  $("authSubmit").textContent = mode === "signup" ? "Create account" : "Log in";
+  $("authSubmit").textContent = t(mode === "signup" ? "auth.signup" : "auth.login");
   $("forgotPassword").hidden = mode !== "login";
   // Login: one identifier field (email OR username). Signup: email.
   $("emailLabel").textContent =
-    mode === "signup" ? "Email" : "Email or username";
+    t(mode === "signup" ? "auth.email" : "auth.emailOrUsername");
   $("email").type = mode === "signup" ? "email" : "text";
   $("email").autocomplete = mode === "signup" ? "email" : "username";
-  $("email").placeholder =
-    mode === "signup" ? "you@example.com" : "you@example.com or your_username";
+  $("email").placeholder = t(mode === "signup"
+    ? "auth.emailPlaceholder" : "auth.identifierPlaceholder");
   $("password").autocomplete =
     mode === "signup" ? "new-password" : "current-password";
 }
@@ -2165,18 +2238,15 @@ async function loginWithUsername(username, password) {
       body: JSON.stringify({ identifier: username, password }),
     });
   } catch {
-    throw new Error("Username login is not enabled yet — log in with " +
-      "your email instead.");
+    throw new Error(t("auth.usernameLoginUnavailable"));
   }
   if (res.status === 404) {
-    throw new Error("Username login is not enabled yet — log in with " +
-      "your email instead.");
+    throw new Error(t("auth.usernameLoginUnavailable"));
   }
   const body = await res.json().catch(() => null);
   if (!res.ok || !body?.access_token) {
-    if (res.status === 401) throw new Error("Invalid login credentials");
-    throw new Error("Username login is not enabled yet — log in with " +
-      "your email instead.");
+    if (res.status === 401) throw new Error(t("auth.invalidCredentials"));
+    throw new Error(t("auth.usernameLoginUnavailable"));
   }
   const { data, error } = await supabase.auth.setSession({
     access_token: body.access_token,
@@ -2212,8 +2282,7 @@ async function handleAuth(event) {
       });
       if (error) throw error;
       if (!data.session) {
-        say("authMessage",
-          "Account created — check your email to confirm, then log in.");
+        say("authMessage", t("auth.createdConfirm"));
         setAuthMode("login");
         return;
       }
@@ -2221,7 +2290,7 @@ async function handleAuth(event) {
     } else {
       const id = classifyIdentifier(identifier);
       if (id.kind === "username") {
-        if (!id.valid) throw new Error("Invalid login credentials");
+        if (!id.valid) throw new Error(t("auth.invalidCredentials"));
         state.user = await loginWithUsername(id.value, password);
       } else {
         const { data, error } = await supabase.auth.signInWithPassword(
@@ -2237,15 +2306,11 @@ async function handleAuth(event) {
 async function handleForgotPassword() {
   const id = classifyIdentifier($("email").value);
   if (id.kind !== "email") {
-    return say("authMessage",
-      "Password reset works by email — enter your email address " +
-      "(not your username), then tap Forgot password.", true);
+    return say("authMessage", t("auth.forgotNeedsEmail"), true);
   }
   const email = id.value;
   if (!isLive) {
-    return say("authMessage",
-      "Demo mode has no real accounts or email. Once Supabase is connected, " +
-      "this sends a secure reset link to your email.", true);
+    return say("authMessage", t("auth.forgotDemo"), true);
   }
   try {
     // Supabase emails a one-time, expiring link back to this page. The
@@ -2255,8 +2320,7 @@ async function handleForgotPassword() {
       redirectTo: window.location.origin + window.location.pathname,
     });
     if (error) throw error;
-    say("authMessage",
-      "If that email has an account, a password-reset link is on its way.");
+    say("authMessage", t("auth.resetSent"));
   } catch (e) { say("authMessage", e.message, true); }
 }
 
@@ -2279,7 +2343,7 @@ async function handleResetPassword(event) {
     $("authForm").hidden = false;
     history.replaceState(null, "", window.location.pathname);
     await refresh();
-    appSay("Password updated — you're logged in.");
+    appSay(t("auth.passwordUpdated"));
   } catch (e) { say("resetMessage", e.message, true); }
 }
 
@@ -2299,6 +2363,8 @@ async function logout() {
 // Wiring
 // ---------------------------------------------------------------------------
 function wire() {
+  document.querySelectorAll("[data-lang]").forEach((b) =>
+    b.addEventListener("click", () => switchLanguage(b.dataset.lang)));
   $("tabLogin").addEventListener("click", () => setAuthMode("login"));
   $("tabSignup").addEventListener("click", () => setAuthMode("signup"));
   $("authForm").addEventListener("submit", handleAuth);
@@ -2347,7 +2413,7 @@ function wire() {
   $("meSetBtn").addEventListener("click", async () => {
     const match = findPersonByLabel($("meSearch").value);
     if (!match) {
-      return appSay("Pick your person from the search list first.", true);
+      return appSay(t("me.pickFirst"), true);
     }
     await setMe(match.id);
   });
@@ -2387,7 +2453,7 @@ function wire() {
       $("newTreeForm").hidden = true;
       e.target.reset();
       await refresh();
-      appSay("Tree created.");
+      appSay(t("sidebar.treeCreated"));
     } catch (err) { appSay(err.message, true); }
   });
 
@@ -2403,15 +2469,14 @@ function wire() {
         if (error) throw error;
       }
       state.profile.is_discoverable = e.target.checked;
-      appSay(e.target.checked
-        ? "Relatives can now find you by username."
-        : "You're no longer findable by username.");
+      appSay(t(e.target.checked
+        ? "sidebar.nowFindable" : "sidebar.noLongerFindable"));
     } catch (err) { appSay(err.message, true); }
   });
 
   $("personForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!state.currentTree) return appSay("Create a tree first.", true);
+    if (!state.currentTree) return appSay(t("people.createTreeFirst"), true);
     try {
       const message = await addPerson({
         first: $("pFirst").value.trim(), last: $("pLast").value.trim(),
@@ -2443,8 +2508,8 @@ function wire() {
       $("userResults").innerHTML = users.length
         ? users.map((u) => `<li><strong>${esc(u.display_name)}</strong>
             <small>@${esc(u.username)}</small>
-            <button type="button" data-recipient="${u.id}">Connect…</button></li>`).join("")
-        : `<li class="muted">Nobody found. They need “findable by relatives” on.</li>`;
+            <button type="button" data-recipient="${u.id}">${esc(t("conn.connectButton"))}</button></li>`).join("")
+        : `<li class="muted">${esc(t("conn.nobodyFound"))}</li>`;
       document.querySelectorAll("[data-recipient]").forEach((b) =>
         b.addEventListener("click", async () => {
           state.recipient = users.find((u) => u.id === b.dataset.recipient);
@@ -2453,7 +2518,7 @@ function wire() {
           $("myPersona").innerHTML = persons.length
             ? persons.map((p) =>
                 `<option value="${p.id}">${esc(fullName(p))}</option>`).join("")
-            : `<option value="">Add a person to your tree first</option>`;
+            : `<option value="">${esc(t("people.addFirst"))}</option>`;
           $("recipientName").textContent =
             `${state.recipient.display_name} (@${state.recipient.username})`;
           $("sendRequestForm").hidden = false;
@@ -2469,7 +2534,7 @@ function wire() {
       $("sendRequestForm").hidden = true;
       e.target.reset();
       await refresh();
-      appSay("Connection request sent. They'll choose their persona and define the link.");
+      appSay(t("conn.requestSent"));
     } catch (err) { appSay(err.message, true); }
   });
 
@@ -2481,13 +2546,14 @@ function wire() {
       await acceptRequest();
       $("acceptDialog").close();
       await refresh();
-      appSay("Trees connected 🌳");
+      appSay(t("conn.treesConnected"));
     } catch (err) { appSay(err.message, true); }
   });
 }
 
 async function init() {
   wire();
+  applyLanguage(getLanguage(), { rerender: false });
   setAuthMode("login");
   if (isLive) {
     const { createClient } = await import(

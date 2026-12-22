@@ -170,6 +170,11 @@ the migration makes the rule enforceable.
 - `supabase/link-me.sql` — "this is me" persona-linking migration
 - `editing.js` — pure edit validation / conflict detection / summaries
   (unit-tested in `tests/editing.test.mjs`)
+- `i18n.js` — Turkish/English dictionaries + `t()` translation,
+  locale date/number formatting (unit-tested in `tests/i18n.test.mjs`,
+  including en/tr key parity)
+- `supabase/language-preference.sql` — per-user language preference
+  migration
 - `supabase/change-requests.sql` — change-approval migration
 - `supabase/functions/login/index.ts` — username-login Edge Function
 - `supabase/schema.sql` — the full database: tables, RLS policies,
@@ -228,3 +233,39 @@ login until you link yourself to someone else).
 Supabase SQL Editor (fresh installs get it from `schema.sql`). Until it
 runs, local edits still work, but editing a shared persona asks you to
 run the migration instead of applying silently.
+
+## Turkish / English language preference
+
+The whole UI is available in **Turkish and English**. The **TR | EN**
+toggle in the header is always visible (logged in or out) and switching
+re-renders everything immediately — including the 3D tree's "You" label
+and an open Details panel — with no page reload. Dates and numbers are
+formatted for the locale (`tr-TR` / `en-US`).
+
+Which language you get, in order:
+
+1. **Your profile preference** (`profiles.preferred_language`), applied
+   automatically when you log in — so it follows you across devices.
+2. **localStorage** on this browser (the toggle always saves here).
+3. **Browser language** (`navigator.language`): Turkish if it starts
+   with `tr`, English otherwise.
+
+**Deploy step for existing databases:** run
+[`supabase/language-preference.sql`](supabase/language-preference.sql)
+once in the Supabase SQL Editor (fresh installs get the column from
+`schema.sql`). Until it runs, the toggle still works and is remembered
+on that browser; it just isn't saved to the profile yet. The existing
+owner-only `profiles_update` RLS policy already covers saving it.
+
+Limitations (v1):
+
+- **Change-request summaries** are generated on the server and stay in
+  English; everything around them (buttons, status, headings)
+  translates.
+- **Supabase Auth emails** (confirm signup, password reset) use the
+  dashboard templates under Authentication → Email Templates, so their
+  language is whatever is configured there, not the in-app toggle.
+- **Your data is not translated**: person names, notes (including the
+  provenance notes the Excel importer writes), tree names and request
+  messages stay exactly as entered. Demo-mode seed data is created in
+  whichever language is active when the demo account is created.

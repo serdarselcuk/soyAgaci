@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261222b" />
+  <title data-i18n="app.title">Soy Ağacı — Family Tree</title>
+  <link rel="stylesheet" href="styles.css?v=20261222c" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -15,59 +15,60 @@
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark">🌳</span>
-      <div><strong>Soy Ağacı</strong><small>Your family tree, connected</small></div>
+      <div><strong>Soy Ağacı</strong><small data-i18n="app.tagline">Your family tree, connected</small></div>
     </div>
-    <div id="sessionBox" class="session-box"></div>
+    <div class="header-actions">
+      <div class="lang-switch" role="group" data-i18n-aria-label="app.language" aria-label="Language">
+        <button type="button" data-lang="tr">TR</button>
+        <button type="button" data-lang="en">EN</button>
+      </div>
+      <div id="sessionBox" class="session-box"></div>
+    </div>
   </header>
 
-  <div id="demoBanner" class="demo-banner" hidden>
-    Demo mode — no Supabase keys in <code>config.js</code> yet, so data is stored
-    only in this browser. Add your project URL + publishable key to go live.
-  </div>
+  <div id="demoBanner" class="demo-banner" data-i18n-html="demo.banner" hidden></div>
 
   <!-- Auth -->
   <main id="authView" class="auth-wrap" hidden>
     <section class="card auth-card">
-      <h1>Welcome</h1>
-      <p class="muted">Create a login, build your own family tree, then connect
-        it to a relative's tree through a person you both know.</p>
+      <h1 data-i18n="auth.welcome">Welcome</h1>
+      <p class="muted" data-i18n="auth.intro"></p>
 
       <div class="tabs" role="tablist">
-        <button id="tabLogin" class="tab active" type="button">Log in</button>
-        <button id="tabSignup" class="tab" type="button">Create account</button>
+        <button id="tabLogin" class="tab active" type="button" data-i18n="auth.login">Log in</button>
+        <button id="tabSignup" class="tab" type="button" data-i18n="auth.signup">Create account</button>
       </div>
 
       <form id="authForm">
-        <label id="displayNameField" hidden>Display name
-          <input id="displayName" autocomplete="name" placeholder="e.g. Serdar Selçuk" />
+        <label id="displayNameField" hidden><span data-i18n="auth.displayName">Display name</span>
+          <input id="displayName" autocomplete="name" data-i18n-placeholder="auth.displayNamePlaceholder" placeholder="e.g. Serdar Selçuk" />
         </label>
-        <label id="usernameField" hidden>Username
+        <label id="usernameField" hidden><span data-i18n="auth.username">Username</span>
           <input id="username" autocomplete="username" pattern="[A-Za-z0-9_]{3,30}"
-                 placeholder="letters, numbers, _ (3–30)" />
-          <small class="muted">Other users find you by this — never by email.</small>
+                 data-i18n-placeholder="auth.usernamePlaceholder" placeholder="letters, numbers, _ (3–30)" />
+          <small class="muted" data-i18n="auth.usernameHint"></small>
         </label>
         <label><span id="emailLabel">Email or username</span>
           <input id="email" type="text" required autocomplete="username"
                  placeholder="you@example.com or your_username" />
         </label>
-        <label>Password
+        <label><span data-i18n="auth.password">Password</span>
           <input id="password" type="password" required minlength="8"
                  autocomplete="current-password" />
         </label>
         <button class="primary" type="submit" id="authSubmit">Log in</button>
-        <button id="forgotPassword" type="button">Forgot password?</button>
+        <button id="forgotPassword" type="button" data-i18n="auth.forgot">Forgot password?</button>
         <p id="authMessage" class="message" role="status"></p>
       </form>
 
       <form id="resetForm" hidden>
-        <h2>Set a new password</h2>
-        <p class="muted">You followed a password-reset link, so you're
-          signed in for this one step. Choose a new password:</p>
-        <label>New password
+        <h2 data-i18n="auth.resetTitle">Set a new password</h2>
+        <p class="muted" data-i18n="auth.resetIntro"></p>
+        <label><span data-i18n="auth.newPassword">New password</span>
           <input id="newPassword" type="password" required minlength="8"
                  autocomplete="new-password" />
         </label>
-        <button class="primary" type="submit">Save new password</button>
+        <button class="primary" type="submit" data-i18n="auth.savePassword">Save new password</button>
         <p id="resetMessage" class="message" role="status"></p>
       </form>
     </section>
@@ -76,25 +77,25 @@
   <!-- App -->
   <main id="appView" class="layout" hidden>
     <aside class="sidebar">
-      <div class="row between"><h2>My tree</h2>
-        <button id="newTreeBtn" class="small primary" type="button">+ New</button></div>
+      <div class="row between"><h2 data-i18n="sidebar.myTree">My tree</h2>
+        <button id="newTreeBtn" class="small primary" type="button" data-i18n="sidebar.new">+ New</button></div>
       <ul id="treeList" class="tree-list"></ul>
-      <h3 id="sharedTreesHeading" hidden>Shared with me</h3>
+      <h3 id="sharedTreesHeading" data-i18n="sidebar.sharedWithMe" hidden>Shared with me</h3>
       <ul id="sharedTreeList" class="tree-list"></ul>
 
       <form id="newTreeForm" class="card inset" hidden>
-        <h3>New family tree</h3>
-        <label>Tree name <input id="newTreeName" required placeholder="e.g. Selçuk family" /></label>
-        <label>Start with (first name) <input id="rootFirstName" placeholder="Usually you" /></label>
-        <label>Last name <input id="rootLastName" /></label>
-        <button class="primary" type="submit">Create tree</button>
+        <h3 data-i18n="sidebar.newTree">New family tree</h3>
+        <label><span data-i18n="sidebar.treeName">Tree name</span> <input id="newTreeName" required data-i18n-placeholder="sidebar.treeNamePlaceholder" placeholder="e.g. Selçuk family" /></label>
+        <label><span data-i18n="sidebar.startWith">Start with (first name)</span> <input id="rootFirstName" data-i18n-placeholder="sidebar.startWithPlaceholder" placeholder="Usually you" /></label>
+        <label><span data-i18n="sidebar.lastName">Last name</span> <input id="rootLastName" /></label>
+        <button class="primary" type="submit" data-i18n="sidebar.createTree">Create tree</button>
       </form>
 
       <section class="card inset">
-        <h3>Findable by relatives</h3>
+        <h3 data-i18n="sidebar.findable">Findable by relatives</h3>
         <label class="check">
           <input type="checkbox" id="discoverableToggle" />
-          Let other users find me by username and send connection requests
+          <span data-i18n="sidebar.findableLabel">Let other users find me by username and send connection requests</span>
         </label>
         <p class="muted small" id="profileLine"></p>
       </section>
@@ -103,16 +104,16 @@
     <section class="content">
       <div class="row between wrap">
         <div>
-          <h1 id="currentTreeName">Select a tree</h1>
+          <h1 id="currentTreeName" data-i18n="sidebar.selectTree">Select a tree</h1>
           <p class="muted" id="currentTreeMeta"></p>
         </div>
         <div class="tabs">
-          <button class="tab view-tab active" data-view="tree" type="button">Tree</button>
-          <button class="tab view-tab" data-view="people" type="button">People</button>
+          <button class="tab view-tab active" data-view="tree" type="button" data-i18n="tab.tree">Tree</button>
+          <button class="tab view-tab" data-view="people" type="button" data-i18n="tab.people">People</button>
           <button class="tab view-tab" data-view="connections" type="button">
-            Connections <span id="pendingBadge" class="badge" hidden></span>
+            <span data-i18n="tab.connections">Connections</span> <span id="pendingBadge" class="badge" hidden></span>
           </button>
-          <button class="tab view-tab" data-view="import" type="button">Import</button>
+          <button class="tab view-tab" data-view="import" type="button" data-i18n="tab.import">Import</button>
         </div>
       </div>
 
@@ -122,41 +123,32 @@
       <section id="view-tree" class="view">
         <div id="meBanner" class="me-banner" hidden>
           <div>
-            <strong id="meBannerTitle">Which person are you?</strong>
-            <p class="muted small" id="meBannerText">Link your login to
-              your person in this tree and the space view will start
-              from you — your parents, spouse and children around you.</p>
+            <strong id="meBannerTitle" data-i18n="me.which">Which person are you?</strong>
+            <p class="muted small" id="meBannerText" data-i18n="me.linkText"></p>
           </div>
           <div class="me-picker" id="mePicker">
             <input id="meSearch" list="meSearchList" autocomplete="off"
-                   placeholder="Search your name…" />
+                   data-i18n-placeholder="me.searchPlaceholder" placeholder="Search your name…" />
             <datalist id="meSearchList"></datalist>
-            <button id="meSetBtn" class="primary" type="button">This is me</button>
+            <button id="meSetBtn" class="primary" type="button" data-i18n="me.thisIsMe">This is me</button>
           </div>
-          <button id="meChangeBtn" class="small" type="button" hidden>
-            Change</button>
+          <button id="meChangeBtn" class="small" type="button" data-i18n="me.change" hidden>Change</button>
         </div>
         <div class="tree-toolbar">
           <div class="tree-search">
             <input id="treeSearch" list="treeSearchList"
-                   placeholder="Find a person…" autocomplete="off" />
+                   data-i18n-placeholder="tree.findPlaceholder" placeholder="Find a person…" autocomplete="off" />
             <datalist id="treeSearchList"></datalist>
-            <button id="treeSearchBtn" type="button">Find</button>
+            <button id="treeSearchBtn" type="button" data-i18n="tree.find">Find</button>
           </div>
           <div class="row">
-            <button id="treeCenterMe" type="button" class="small">★ Center on me</button>
-            <button id="treeExpandAll" type="button" class="small">Expand all</button>
-            <button id="treeCollapseAll" type="button" class="small">My family</button>
-            <button id="treeResetView" type="button" class="small">Reset view</button>
+            <button id="treeCenterMe" type="button" class="small" data-i18n="tree.centerMe">★ Center on me</button>
+            <button id="treeExpandAll" type="button" class="small" data-i18n="tree.expandAll">Expand all</button>
+            <button id="treeCollapseAll" type="button" class="small" data-i18n="tree.myFamily">My family</button>
+            <button id="treeResetView" type="button" class="small" data-i18n="tree.resetView">Reset view</button>
           </div>
         </div>
-        <p class="muted small tree-hint">Drag to orbit · scroll or pinch to
-          zoom · <strong>click</strong> a person for details ·
-          <strong>click again</strong> for children ·
-          <strong>right-click / long-press</strong> for parents ·
-          click empty space to deselect. Gold <strong>+N</strong> =
-          hidden children, <strong>↑N</strong> = hidden parents.
-          <span id="treePhotoMeta"></span></p>
+        <p class="muted small tree-hint"><span data-i18n-html="tree.hint"></span> <span id="treePhotoMeta"></span></p>
         <div id="treeStage" class="tree-stage"></div>
         <div id="treeToast" class="tree-toast" role="status" hidden></div>
         <p id="treeNotice" class="message" role="status"></p>
@@ -167,29 +159,29 @@
       <section id="view-people" class="view" hidden>
         <div class="grid two">
           <form id="personForm" class="card">
-            <h3>Add a person</h3>
-            <label>First name <input id="pFirst" required /></label>
-            <label>Last name <input id="pLast" /></label>
+            <h3 data-i18n="people.addPerson">Add a person</h3>
+            <label><span data-i18n="details.firstName">First name</span> <input id="pFirst" required /></label>
+            <label><span data-i18n="details.lastName">Last name</span> <input id="pLast" /></label>
             <div class="grid two tight">
-              <label>Born <input id="pBirth" type="date" /></label>
-              <label>Birth place <input id="pBirthPlace" /></label>
-              <label>Died <input id="pDeath" type="date" /></label>
-              <label>Gender
+              <label><span data-i18n="details.born">Born</span> <input id="pBirth" type="date" /></label>
+              <label><span data-i18n="details.birthPlace">Birth place</span> <input id="pBirthPlace" /></label>
+              <label><span data-i18n="details.died">Died</span> <input id="pDeath" type="date" /></label>
+              <label><span data-i18n="details.gender">Gender</span>
                 <select id="pGender">
-                  <option value="">—</option><option value="female">Female</option>
-                  <option value="male">Male</option><option value="other">Other</option>
-                  <option value="unknown">Unknown</option>
+                  <option value="">—</option><option value="female" data-i18n="gender.female">Female</option>
+                  <option value="male" data-i18n="gender.male">Male</option><option value="other" data-i18n="gender.other">Other</option>
+                  <option value="unknown" data-i18n="gender.unknown">Unknown</option>
                 </select></label>
             </div>
-            <label>Parent (optional)
-              <select id="pParent"><option value="">— none —</option></select></label>
-            <label>Spouse / partner (optional)
-              <select id="pSpouse"><option value="">— none —</option></select></label>
-            <label>Notes <textarea id="pNotes" rows="2"></textarea></label>
-            <button class="primary" type="submit">Add person</button>
+            <label><span data-i18n="people.parentOptional">Parent (optional)</span>
+              <select id="pParent"><option value="" data-i18n="people.noneOption">— none —</option></select></label>
+            <label><span data-i18n="people.spouseOptional">Spouse / partner (optional)</span>
+              <select id="pSpouse"><option value="" data-i18n="people.noneOption">— none —</option></select></label>
+            <label><span data-i18n="details.notes">Notes</span> <textarea id="pNotes" rows="2"></textarea></label>
+            <button class="primary" type="submit" data-i18n="people.addPerson">Add person</button>
           </form>
           <div class="card">
-            <h3>People in this tree</h3>
+            <h3 data-i18n="people.peopleInTree">People in this tree</h3>
             <ul id="peopleList" class="people-list"></ul>
           </div>
         </div>
@@ -198,29 +190,21 @@
       <!-- Import view -->
       <section id="view-import" class="view" hidden>
         <div class="card">
-          <h3>Import from Excel</h3>
-          <p class="muted small">Import the legacy spreadsheet
-            (<code>aileAgaci.xlsx</code>) as <strong>your tree</strong> —
-            each user has one tree, so if you already have one, importing
-            replaces it (you will be asked to confirm). It never merges.
-            Parents and spouses who are named in the sheet but have no row
-            of their own are created as people so the tree stays connected.
-            You will see a preview before anything is written.</p>
-          <label>Tree name
+          <h3 data-i18n="import.title">Import from Excel</h3>
+          <p class="muted small" data-i18n-html="import.intro"></p>
+          <label><span data-i18n="import.treeName">Tree name</span>
             <input id="importTreeName" value="Imported family tree" /></label>
-          <label>Excel file (.xlsx)
+          <label><span data-i18n="import.excelFile">Excel file (.xlsx)</span>
             <input id="importFile" type="file" accept=".xlsx" /></label>
-          <label>Photos (optional, select the files from the
-            <code>resimler</code> folder)
+          <label><span data-i18n-html="import.photosLabel"></span>
             <input id="importPhotos" type="file" accept="image/*" multiple /></label>
           <div id="importPreview" class="import-preview" hidden></div>
           <label id="importReplaceWrap" class="check" hidden>
             <input type="checkbox" id="importReplaceConfirm" />
-            <span id="importReplaceText">Replace my existing tree</span>
+            <span id="importReplaceText" data-i18n="import.replaceExisting">Replace my existing tree</span>
           </label>
           <div class="row">
-            <button id="importBtn" class="primary" type="button" disabled>
-              Import as my tree</button>
+            <button id="importBtn" class="primary" type="button" data-i18n="import.importAsMyTree" disabled>Import as my tree</button>
           </div>
           <p id="importStatus" class="message" role="status"></p>
           <div id="importReport"></div>
@@ -231,58 +215,54 @@
       <section id="view-connections" class="view" hidden>
         <div class="grid two">
           <div class="card">
-            <h3>Connect to another user's tree</h3>
-            <p class="muted small">You choose a persona in <em>your</em> tree.
-              They choose a persona in <em>their</em> tree and define how the
-              two personas are related. Nothing is shared until they accept.</p>
-            <label>Search username or name
+            <h3 data-i18n="conn.title">Connect to another user's tree</h3>
+            <p class="muted small" data-i18n-html="conn.intro"></p>
+            <label><span data-i18n="conn.searchLabel">Search username or name</span>
               <div class="row">
-                <input id="userSearch" placeholder="e.g. cousin_ayse" />
-                <button id="userSearchBtn" type="button">Search</button>
+                <input id="userSearch" data-i18n-placeholder="conn.searchPlaceholder" placeholder="e.g. cousin_ayse" />
+                <button id="userSearchBtn" type="button" data-i18n="conn.search">Search</button>
               </div>
             </label>
             <ul id="userResults" class="people-list"></ul>
 
             <form id="sendRequestForm" hidden>
-              <p>Send to <strong id="recipientName"></strong></p>
-              <label>My persona (the connection point in my tree)
+              <p><span data-i18n="conn.sendTo">Send to</span> <strong id="recipientName"></strong></p>
+              <label><span data-i18n="conn.myPersona">My persona (the connection point in my tree)</span>
                 <select id="myPersona" required></select></label>
-              <label>I think they are related as…
+              <label><span data-i18n="conn.relatedAs">I think they are related as…</span>
                 <select id="proposedRelationship">
-                  <option value="">Let them define it</option>
-                  <option value="same_person">The same person as my persona</option>
-                  <option value="parent_of">Parent of their persona</option>
-                  <option value="child_of">Child of their persona</option>
-                  <option value="spouse_of">Spouse of their persona</option>
-                  <option value="sibling_of">Sibling of their persona</option>
-                  <option value="cousin_of">Cousin of their persona</option>
-                  <option value="other">Other</option>
+                  <option value="" data-i18n="conn.letThemDefine">Let them define it</option>
+                  <option value="same_person" data-i18n="relOption.same_person">The same person as my persona</option>
+                  <option value="parent_of" data-i18n="relOption.parent_of">Parent of their persona</option>
+                  <option value="child_of" data-i18n="relOption.child_of">Child of their persona</option>
+                  <option value="spouse_of" data-i18n="relOption.spouse_of">Spouse of their persona</option>
+                  <option value="sibling_of" data-i18n="relOption.sibling_of">Sibling of their persona</option>
+                  <option value="cousin_of" data-i18n="relOption.cousin_of">Cousin of their persona</option>
+                  <option value="other" data-i18n="relOption.other">Other</option>
                 </select></label>
-              <label>Message <textarea id="requestMessage" rows="2"
-                placeholder="Hi! I think our trees meet at…"></textarea></label>
-              <button class="primary" type="submit">Send connection request</button>
+              <label><span data-i18n="conn.message">Message</span> <textarea id="requestMessage" rows="2"
+                data-i18n-placeholder="conn.messagePlaceholder" placeholder="Hi! I think our trees meet at…"></textarea></label>
+              <button class="primary" type="submit" data-i18n="conn.sendRequest">Send connection request</button>
             </form>
           </div>
 
           <div>
             <div class="card">
-              <h3>Change requests for your approval</h3>
-              <p class="muted small">Edits to a person connected to you
-                wait here. Approving applies the change in the
-                requester's tree.</p>
+              <h3 data-i18n="conn.changeForApproval">Change requests for your approval</h3>
+              <p class="muted small" data-i18n="conn.changeIntro"></p>
               <div id="incomingChangeRequests"></div>
             </div>
             <div class="card">
-              <h3>Incoming connection requests</h3>
+              <h3 data-i18n="conn.incoming">Incoming connection requests</h3>
               <div id="incomingRequests"></div>
             </div>
             <div class="card">
-              <h3>Sent &amp; connected</h3>
+              <h3 data-i18n="conn.sentConnected">Sent &amp; connected</h3>
               <div id="sentRequests"></div>
               <div id="treeConnections"></div>
             </div>
             <div class="card">
-              <h3>Your change requests</h3>
+              <h3 data-i18n="conn.yourChangeRequests">Your change requests</h3>
               <div id="outgoingChangeRequests"></div>
             </div>
           </div>
@@ -293,45 +273,45 @@
 
   <!-- Person details slide-over -->
   <aside id="personDetails" class="person-details" hidden
-         aria-label="Person details">
+         data-i18n-aria-label="details.ariaLabel" aria-label="Person details">
     <button id="personDetailsClose" class="details-close" type="button"
-            aria-label="Close details">✕</button>
+            data-i18n-aria-label="details.close" aria-label="Close details">✕</button>
     <div id="personDetailsBody"></div>
   </aside>
 
   <!-- Accept-request dialog: recipient defines their side -->
   <dialog id="acceptDialog">
     <form id="acceptForm" method="dialog">
-      <h3>Define the connection</h3>
+      <h3 data-i18n="accept.title">Define the connection</h3>
       <p class="muted" id="acceptSummary"></p>
-      <label>My tree
+      <label><span data-i18n="accept.myTree">My tree</span>
         <select id="acceptTree" required></select></label>
-      <label>My persona (the connection point in my tree)
+      <label><span data-i18n="accept.myPersona">My persona (the connection point in my tree)</span>
         <select id="acceptPersona" required></select></label>
-      <label>Their persona is related to my persona as…
+      <label><span data-i18n="accept.relatedAs">Their persona is related to my persona as…</span>
         <select id="acceptRelationship" required>
-          <option value="same_person">The same person</option>
-          <option value="parent_of">Parent</option>
-          <option value="child_of">Child</option>
-          <option value="spouse_of">Spouse</option>
-          <option value="sibling_of">Sibling</option>
-          <option value="cousin_of">Cousin</option>
-          <option value="other">Other</option>
+          <option value="same_person" data-i18n="accept.same_person">The same person</option>
+          <option value="parent_of" data-i18n="accept.parent_of">Parent</option>
+          <option value="child_of" data-i18n="accept.child_of">Child</option>
+          <option value="spouse_of" data-i18n="accept.spouse_of">Spouse</option>
+          <option value="sibling_of" data-i18n="accept.sibling_of">Sibling</option>
+          <option value="cousin_of" data-i18n="accept.cousin_of">Cousin</option>
+          <option value="other" data-i18n="accept.other">Other</option>
         </select></label>
-      <label>Detail (optional)
-        <input id="acceptDetail" placeholder="e.g. paternal grandfather" /></label>
+      <label><span data-i18n="accept.detail">Detail (optional)</span>
+        <input id="acceptDetail" data-i18n-placeholder="accept.detailPlaceholder" placeholder="e.g. paternal grandfather" /></label>
       <label class="check">
         <input type="checkbox" id="acceptGrantView" />
-        Also give each other view access to these two trees
+        <span data-i18n="accept.grantView">Also give each other view access to these two trees</span>
       </label>
       <div class="row end">
-        <button type="button" id="acceptCancel">Cancel</button>
-        <button class="primary" type="submit">Accept &amp; connect trees</button>
+        <button type="button" id="acceptCancel" data-i18n="accept.cancel">Cancel</button>
+        <button class="primary" type="submit" data-i18n="accept.acceptConnect">Accept &amp; connect trees</button>
       </div>
     </form>
   </dialog>
 
-  <script src="config.js?v=20261222b"></script>
-  <script type="module" src="app.js?v=20261222b"></script>
+  <script src="config.js?v=20261222c"></script>
+  <script type="module" src="app.js?v=20261222c"></script>
 </body>
 </html>

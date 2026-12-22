@@ -619,7 +619,8 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
                            focusId = null, meId = null, selectedId = null,
                            expanded,
                            expandedChildren, expandedParents,
-                           expandAll = false, photoUrlFor }) {
+                           expandAll = false, photoUrlFor,
+                           labels = {} }) {
     layout = computeLayout({ persons, parentChild, partnerships,
                              rootId, focusId, expanded, expandedChildren,
                              expandedParents, expandAll });
@@ -679,7 +680,7 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
         const label = new THREE.Sprite(new THREE.SpriteMaterial({
           map: labelTexture(
             `${person.first_name || ""} ${person.last_name || ""}`.trim(),
-            isMe ? `★ You${years(person) ? ` · ${years(person)}` : ""}`
+            isMe ? `★ ${labels.you || "You"}${years(person) ? ` · ${years(person)}` : ""}`
                  : years(person)),
           transparent: true, depthWrite: false,
         }));

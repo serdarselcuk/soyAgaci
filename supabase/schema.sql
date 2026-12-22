@@ -62,6 +62,9 @@ create table if not exists public.profiles (
   -- Only discoverable users show up when someone searches to send a
   -- connection request. Default off: opt in.
   is_discoverable boolean not null default false,
+  -- UI language preference ('tr' | 'en'); null = not chosen yet,
+  -- the app falls back to localStorage, then the browser language.
+  preferred_language text check (preferred_language in ('tr', 'en')),
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
 );
