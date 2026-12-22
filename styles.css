@@ -148,3 +148,22 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .me-picker button { white-space: nowrap; }
 .details-me { display: block; margin: 0 auto .6rem; }
 .you-badge { color: var(--accent); font-weight: 700; }
+
+/* Person editing + change requests */
+.conflict-note { background: #fdf3d7; border: 1px solid var(--accent);
+  border-radius: 10px; padding: .55rem .7rem; font-size: .9rem; }
+.details-actions { display: grid; gap: .45rem; margin: .8rem 0; }
+.details-actions .row { display: flex; gap: .45rem; flex-wrap: wrap; }
+.details-actions .row button { flex: 1; }
+.edit-form label { display: block; margin-bottom: .55rem; font-size: .92rem; }
+.rel-block { margin-top: .9rem; }
+.rel-block h4 { margin: .2rem 0 .45rem; }
+.rel-row { display: flex; gap: .4rem; align-items: stretch; margin-bottom: .4rem; }
+.rel-row .details-rel { flex: 1; margin-bottom: 0; }
+.rel-add { display: flex; gap: .4rem; margin: .45rem 0; }
+.rel-add input { margin-top: 0; }
+.rel-new { display: flex; gap: .4rem; margin: .45rem 0; }
+.rel-new input { margin-top: 0; }
+.change-photo-preview { width: 96px; height: 96px; border-radius: 50%;
+  object-fit: cover; border: 3px solid #d9a441; display: block;
+  margin: .5rem 0; }

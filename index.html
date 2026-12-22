@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261221e" />
+  <link rel="stylesheet" href="styles.css?v=20261222a" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -263,13 +263,24 @@
 
           <div>
             <div class="card">
-              <h3>Incoming requests</h3>
+              <h3>Change requests for your approval</h3>
+              <p class="muted small">Edits to a person connected to you
+                wait here. Approving applies the change in the
+                requester's tree.</p>
+              <div id="incomingChangeRequests"></div>
+            </div>
+            <div class="card">
+              <h3>Incoming connection requests</h3>
               <div id="incomingRequests"></div>
             </div>
             <div class="card">
               <h3>Sent &amp; connected</h3>
               <div id="sentRequests"></div>
               <div id="treeConnections"></div>
+            </div>
+            <div class="card">
+              <h3>Your change requests</h3>
+              <div id="outgoingChangeRequests"></div>
             </div>
           </div>
         </div>
@@ -325,7 +336,7 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261221e"></script>
-  <script type="module" src="app.js?v=20261221e"></script>
+  <script src="config.js?v=20261222a"></script>
+  <script type="module" src="app.js?v=20261222a"></script>
 </body>
 </html>

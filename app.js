@@ -4,11 +4,14 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261221e";
-import { classifyIdentifier } from "./identifier.js?v=20261221e";
+  from "./importer.js?v=20261222a";
+import { classifyIdentifier } from "./identifier.js?v=20261222a";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261221e";
+  from "./tree3d.js?v=20261222a";
+import { validatePersonEdit, diffPerson, detectApprover,
+         wouldCreateCycle, planRelationshipChange, buildChangeSummary }
+  from "./editing.js?v=20261222a";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -27,7 +30,9 @@ let supabase = null;
 const state = {
   user: null, profile: null, trees: [], currentTree: null,
   persons: [], parentChild: [], partnerships: [],
-  requests: [], connections: [], recipient: null, accepting: null,
+  requests: [], connections: [], changeRequests: [],
+  changeRequestsUnavailable: false, profilesById: {}, changePhotoUrls: {},
+  recipient: null, accepting: null,
   authMode: "login", photoUrls: {}, photoNotice: "",
   expanded: new Set(), expandedParents: new Set(), expandAll: false,
   expandedTreeId: null, expansionKey: null, activeView: "tree",
@@ -88,8 +93,10 @@ function demoSeed(email, username, displayName) {
   const fatherId = crypto.randomUUID();
   const cousinPersonaId = crypto.randomUUID();
   const person = (id, tree_id, first_name, last_name, extra = {}) => ({
-    id, tree_id, first_name, last_name, birth_date: null, birth_place: "",
-    death_date: null, gender: null, notes: "", photo_path: null,
+    id, tree_id, first_name, last_name, maiden_name: "",
+    birth_date: null, birth_place: "", death_date: null, death_place: "",
+    is_living: true, phone: "", email: "", generation: null,
+    gender: null, notes: "", photo_path: null, photo_data: null,
     linked_user_id: null, ...extra,
   });
   return {
@@ -126,6 +133,7 @@ function demoSeed(email, username, displayName) {
       created_at: new Date().toISOString(),
     }],
     connections: [],
+    changeRequests: [],
   };
 }
 let demo = isLive ? null : demoLoad();
@@ -195,6 +203,7 @@ async function loadPhotoUrls() {
   }
 }
 const photoUrlFor = (person) =>
+  person?.photo_data ||
   (person?.photo_path && state.photoUrls[person.photo_path]) || null;
 
 async function loadTreeData() {
@@ -208,7 +217,7 @@ async function loadTreeData() {
     state.persons = demo.persons.filter((p) => p.tree_id === treeId);
     state.parentChild = demo.parentChild.filter((r) => r.tree_id === treeId);
     state.partnerships = demo.partnerships.filter((r) => r.tree_id === treeId);
-    state.photoUrls = {}; // demo: initials avatars
+    state.photoUrls = {}; // demo photos ride on person.photo_data
     return;
   }
   const [persons, links, partners] = await Promise.all([
@@ -221,6 +230,17 @@ async function loadTreeData() {
   state.persons = persons.data;
   state.parentChild = links.data;
   state.partnerships = partners.data;
+  const linkedIds = [...new Set(state.persons
+    .map((person) => person.linked_user_id)
+    .filter((id) => id && id !== state.user.id))];
+  if (linkedIds.length) {
+    const { data: linkedProfiles } = await supabase
+      .from("profiles").select("id, username, display_name")
+      .in("id", linkedIds);
+    for (const profile of linkedProfiles || []) {
+      state.profilesById[profile.id] = profile;
+    }
+  }
   await loadPhotoUrls();
 }
 
@@ -234,6 +254,9 @@ async function loadRequestsAndConnections() {
           u.id === (r.requester_id === state.user.id
             ? r.recipient_id : r.requester_id)) || null }));
     state.connections = demo.connections;
+    state.changeRequests = demo.changeRequests || [];
+    state.profilesById = Object.fromEntries(
+      demo.otherUsers.map((u) => [u.id, u]));
     return;
   }
   const { data: requests, error } = await supabase
@@ -243,14 +266,38 @@ async function loadRequestsAndConnections() {
   if (error) throw error;
 
   // Attach the other side's public profile (username/name) where visible.
-  const otherIds = [...new Set(requests.map((r) =>
-    r.requester_id === state.user.id ? r.recipient_id : r.requester_id))];
+  // Change-approval requests (table arrives with
+  // supabase/change-requests.sql; until then, degrade gracefully).
+  state.changeRequests = [];
+  state.changeRequestsUnavailable = false;
+  const { data: changeRequests, error: crErr } = await supabase
+    .from("change_requests").select("*")
+    .or(`requester_id.eq.${state.user.id},approver_id.eq.${state.user.id}`)
+    .order("created_at", { ascending: false });
+  if (crErr) {
+    if (crErr.code === "PGRST205" || crErr.code === "42P01" ||
+        /change_requests|schema cache/i.test(crErr.message || "")) {
+      state.changeRequestsUnavailable = true;
+      console.warn("change_requests table not found — run " +
+        "supabase/change-requests.sql to enable change approvals.");
+    } else throw crErr;
+  } else {
+    state.changeRequests = changeRequests;
+  }
+
+  const otherIds = [...new Set([
+    ...requests.map((r) =>
+      r.requester_id === state.user.id ? r.recipient_id : r.requester_id),
+    ...state.changeRequests.map((r) =>
+      r.requester_id === state.user.id ? r.approver_id : r.requester_id),
+  ])];
   let profilesById = {};
   if (otherIds.length) {
     const { data: profiles } = await supabase
       .from("profiles").select("id, username, display_name").in("id", otherIds);
     profilesById = Object.fromEntries((profiles || []).map((p) => [p.id, p]));
   }
+  Object.assign(state.profilesById, profilesById);
   state.requests = requests.map((r) => ({
     ...r,
     other_profile: profilesById[
@@ -647,20 +694,46 @@ function openPersonDetails(personId) {
   const person = graph.byId.get(personId);
   if (!person) return;
   closePersonMenu();
+  const editable = canEditCurrentTree();
+  const approverId = approverFor(person);
   const years = [person.birth_date?.slice(0, 4),
                  person.death_date?.slice(0, 4)]
     .filter(Boolean).join(" – ");
-  const relButton = (id) => {
-    const rel = graph.byId.get(id);
-    return rel ? `<button type="button" class="details-rel"
-        data-fly="${rel.id}">${avatarHtml(rel)}
-        <span>${esc(fullName(rel))}</span></button>` : "";
-  };
-  const section = (title, ids) => ids.length
-    ? `<dt>${title}</dt><dd>${ids.map(relButton).join("")}</dd>` : "";
   const row = (label, value) => value
     ? `<dt>${label}</dt><dd>${esc(value)}</dd>` : "";
   const url = photoUrlFor(person);
+  const relSection = (title, kind, ids) => `
+    <div class="rel-block">
+      <h4>${title}</h4>
+      ${ids.length ? ids.map((id) => {
+        const rel = graph.byId.get(id);
+        if (!rel) return "";
+        return `<div class="rel-row">
+          <button type="button" class="details-rel" data-fly="${rel.id}">
+            ${avatarHtml(rel)}<span>${esc(fullName(rel))}</span></button>
+          ${editable ? `<button type="button" class="small danger"
+              data-unlink="${kind}:${rel.id}"
+              title="Remove this link (does not delete the person)">Unlink</button>` : ""}
+        </div>`;
+      }).join("") : `<p class="muted small">None in this tree.</p>`}
+      ${editable ? `
+        <div class="rel-add">
+          <input id="relSearch-${kind}" list="relList-${kind}"
+                 placeholder="Search existing person…" autocomplete="off" />
+          <datalist id="relList-${kind}">${state.persons
+            .filter((p) => p.id !== personId)
+            .map((p) => `<option value="${esc(personOptionLabel(p))}"></option>`)
+            .join("")}</datalist>
+          <button type="button" class="small" data-rel-add="${kind}">Add</button>
+        </div>
+        <div class="rel-new">
+          <input id="relNewFirst-${kind}" placeholder="New: first name" />
+          <input id="relNewLast-${kind}" placeholder="Last name" />
+          <button type="button" class="small" data-rel-create="${kind}">
+            Create &amp; link</button>
+        </div>` : ""}
+    </div>`;
+
   $("personDetailsBody").innerHTML = `
     ${url ? `<img class="details-photo" src="${esc(url)}" alt="" />`
           : `<div class="details-photo details-initials">${esc(initials(person))}</div>`}
@@ -671,20 +744,84 @@ function openPersonDetails(personId) {
       : isOwnCurrentTree()
         ? `<button type="button" class="primary details-me"
              data-set-me="${person.id}">★ This is me</button>` : ""}
+    ${approverId ? `<p class="conflict-note">🔗 This person is connected
+      to <strong>${esc(approverLabel(approverId))}</strong>. Edits, photo
+      and relationship changes will be sent to them for approval instead
+      of applying straight away.</p>` : ""}
+    ${!isLive && editable ? `<p class="muted small">Demo mode: edits
+      apply locally in this browser; change approvals need the live app.</p>` : ""}
     <dl class="details-rows">
       ${row("Born", [person.birth_date, person.birth_place]
         .filter(Boolean).join(" · "))}
       ${row("Died", [person.death_date, person.death_place]
         .filter(Boolean).join(" · "))}
+      ${row("Gender", person.gender)}
+      ${row("Maiden name", person.maiden_name)}
       ${row("Generation", person.generation)}
       ${row("Phone", person.phone)}
       ${row("Email", person.email)}
-      ${section("Parents", graph.parentsOf.get(personId) || [])}
-      ${section("Spouse / partner", graph.spousesOf.get(personId) || [])}
-      ${section("Children", graph.childrenOf.get(personId) || [])}
       ${row("Notes", person.notes)}
-    </dl>`;
+    </dl>
+    ${editable ? `
+    <div class="details-actions">
+      <div class="row">
+        <button type="button" id="detailsEditBtn">✏️ Edit info</button>
+        <button type="button" class="danger" id="detailsDeleteBtn">
+          Delete person</button>
+      </div>
+      <label class="small">${person.photo_path ? "Replace photo" : "Add photo"}
+        <input id="detailsPhotoFile" type="file" accept="image/*" /></label>
+      <div class="row">
+        <button type="button" id="detailsPhotoBtn">
+          ${person.photo_path ? "Upload new photo" : "Upload photo"}</button>
+        ${person.photo_path
+          ? `<button type="button" class="danger" id="detailsPhotoRemoveBtn">
+               Remove photo</button>` : ""}
+      </div>
+    </div>
+    <form id="detailsEditForm" class="edit-form" hidden>
+      <h4>Edit ${esc(fullName(person))}</h4>
+      <label>First name <input id="eFirst" required
+        value="${esc(person.first_name)}" /></label>
+      <label>Last name <input id="eLast"
+        value="${esc(person.last_name || "")}" /></label>
+      <label>Maiden name <input id="eMaiden"
+        value="${esc(person.maiden_name || "")}" /></label>
+      <label>Gender
+        <select id="eGender">
+          <option value="">—</option>
+          ${["female", "male", "other", "unknown"].map((g) =>
+            `<option value="${g}" ${person.gender === g ? "selected" : ""}>
+               ${g[0].toUpperCase() + g.slice(1)}</option>`).join("")}
+        </select></label>
+      <label>Born <input id="eBirth" type="date"
+        value="${esc(person.birth_date || "")}" /></label>
+      <label>Birth place <input id="eBirthPlace"
+        value="${esc(person.birth_place || "")}" /></label>
+      <label class="check"><input type="checkbox" id="eLiving"
+        ${person.is_living ? "checked" : ""} /> Living</label>
+      <label>Died <input id="eDeath" type="date"
+        value="${esc(person.death_date || "")}" /></label>
+      <label>Death place <input id="eDeathPlace"
+        value="${esc(person.death_place || "")}" /></label>
+      <label>Phone <input id="ePhone" value="${esc(person.phone || "")}" /></label>
+      <label>Email <input id="eEmail" type="email"
+        value="${esc(person.email || "")}" /></label>
+      <label>Generation <input id="eGeneration" type="number" min="1" max="99"
+        value="${esc(person.generation ?? "")}" /></label>
+      <label>Notes <textarea id="eNotes" rows="3">${esc(person.notes || "")}</textarea></label>
+      <p class="message" id="detailsEditMessage" role="status"></p>
+      <div class="row">
+        <button class="primary" type="submit">
+          ${approverId ? "Send change for approval" : "Save changes"}</button>
+        <button type="button" id="detailsEditCancel">Cancel</button>
+      </div>
+    </form>` : ""}
+    ${relSection("Parents", "parent", graph.parentsOf.get(personId) || [])}
+    ${relSection("Spouse / partner", "spouse", graph.spousesOf.get(personId) || [])}
+    ${relSection("Children", "child", graph.childrenOf.get(personId) || [])}`;
   $("personDetails").hidden = false;
+
   document.querySelectorAll("[data-fly]").forEach((b) =>
     b.addEventListener("click", () => flyToPerson(b.dataset.fly)));
   document.querySelector("[data-set-me]")?.addEventListener("click",
@@ -692,7 +829,169 @@ function openPersonDetails(personId) {
       await setMe(e.currentTarget.dataset.setMe);
       openPersonDetails(personId);
     });
+  if (!editable) return;
+
+  const guard = (fn) => async (e) => {
+    try { await fn(e); } catch (err) { appSay(err.message, true); }
+  };
+
+  $("detailsEditBtn").addEventListener("click", () => {
+    $("detailsEditForm").hidden = !$("detailsEditForm").hidden;
+  });
+  $("detailsEditCancel").addEventListener("click", () => {
+    $("detailsEditForm").hidden = true;
+  });
+  $("eDeath").addEventListener("change", () => {
+    if ($("eDeath").value) $("eLiving").checked = false;
+  });
+  $("detailsEditForm").addEventListener("submit", guard(async (e) => {
+    e.preventDefault();
+    const { ok, errors, values } = validatePersonEdit({
+      first_name: $("eFirst").value, last_name: $("eLast").value,
+      maiden_name: $("eMaiden").value, gender: $("eGender").value,
+      birth_date: $("eBirth").value, birth_place: $("eBirthPlace").value,
+      death_date: $("eDeath").value, death_place: $("eDeathPlace").value,
+      is_living: $("eLiving").checked, phone: $("ePhone").value,
+      email: $("eEmail").value, notes: $("eNotes").value,
+      generation: $("eGeneration").value,
+    });
+    if (!ok) return say("detailsEditMessage", errors.join(" "), true);
+    const fields = diffPerson(person, values);
+    if (!Object.keys(fields).length) {
+      return say("detailsEditMessage", "Nothing changed.");
+    }
+    const result = await submitPersonChange({
+      person, changeType: "update_person", payload: { fields },
+      direct: () => directUpdatePerson(person, fields),
+    });
+    if (result === "applied") appSay("Saved.");
+    await refreshAndReopen(personId);
+  }));
+
+  $("detailsPhotoBtn").addEventListener("click", guard(async () => {
+    const file = $("detailsPhotoFile").files?.[0];
+    if (!file) return appSay("Choose a photo file first.", true);
+    if (!file.type.startsWith("image/")) {
+      return appSay("That file is not an image.", true);
+    }
+    await submitPhotoChange(person, file);
+    await refreshAndReopen(personId);
+  }));
+  $("detailsPhotoRemoveBtn")?.addEventListener("click", guard(async () => {
+    if (!confirm(`Remove the photo of ${fullName(person)}?`)) return;
+    await submitRemovePhoto(person);
+    await refreshAndReopen(personId);
+  }));
+
+  $("detailsDeleteBtn").addEventListener("click", guard(async () => {
+    if (person.linked_user_id === state.user.id) {
+      return appSay("This is you — link your account to someone else " +
+        "(★ This is me on another person) before deleting.", true);
+    }
+    if (!confirm(`Delete ${fullName(person)} from this tree? ` +
+        `Their parent/child/spouse links are removed too.`)) return;
+    // Deleting also unlinks relatives; if any of them is shared, the
+    // deletion needs that user's approval (server derives approver).
+    const relativeIds = [
+      ...(graph.parentsOf.get(personId) || []),
+      ...(graph.childrenOf.get(personId) || []),
+      ...(graph.spousesOf.get(personId) || []),
+    ];
+    const sharedRelative = relativeIds
+      .map((id) => graph.byId.get(id))
+      .find((rel) => rel && approverFor(rel));
+    if (!approverId && sharedRelative && isLive) {
+      await createChangeRequest({
+        anchor: person, changeType: "delete_person", payload: {},
+      });
+      appSay(`Deleting ${fullName(person)} also unlinks ` +
+        `${fullName(sharedRelative)}, who is connected to ` +
+        `${approverLabel(approverFor(sharedRelative))} — sent for approval.`);
+      await refreshAndReopen(personId);
+      return;
+    }
+    const result = await submitPersonChange({
+      person, changeType: "delete_person",
+      direct: () => directDeletePerson(person),
+    });
+    if (result === "applied") {
+      appSay(`${fullName(person)} deleted.`);
+      $("personDetails").hidden = true;
+      await refresh();
+    } else {
+      await refreshAndReopen(personId);
+    }
+  }));
+
+  const checkLink = (kind, related) => {
+    if (related.id === personId) throw new Error("Pick a different person.");
+    if (kind === "parent" &&
+        wouldCreateCycle(state.parentChild, related.id, personId)) {
+      throw new Error("That would create a cycle in the family tree.");
+    }
+    if (kind === "child" &&
+        wouldCreateCycle(state.parentChild, personId, related.id)) {
+      throw new Error("That would create a cycle in the family tree.");
+    }
+    const existing = kind === "parent"
+      ? (graph.parentsOf.get(personId) || []).includes(related.id)
+      : kind === "child"
+        ? (graph.childrenOf.get(personId) || []).includes(related.id)
+        : (graph.spousesOf.get(personId) || []).includes(related.id);
+    if (existing) throw new Error("That link already exists.");
+  };
+  const afterLink = async (kind, result) => {
+    if (result === "applied") {
+      appSay("Link added.");
+      if (kind === "child") state.expanded.add(personId);
+      if (kind === "parent") state.expandedParents.add(personId);
+    }
+    await refreshAndReopen(personId);
+  };
+
+  document.querySelectorAll("[data-unlink]").forEach((b) =>
+    b.addEventListener("click", guard(async () => {
+      const [kind, relatedId] = b.dataset.unlink.split(":");
+      const related = graph.byId.get(relatedId);
+      if (!related) return;
+      if (!confirm(`Remove the link between ${fullName(person)} and ` +
+          `${fullName(related)}? Neither person is deleted.`)) return;
+      const result = await submitRelationshipChange(
+        `remove_${kind}`, person, related);
+      if (result === "applied") appSay("Link removed.");
+      await refreshAndReopen(personId);
+    })));
+
+  document.querySelectorAll("[data-rel-add]").forEach((b) =>
+    b.addEventListener("click", guard(async () => {
+      const kind = b.dataset.relAdd;
+      const related = findPersonByLabel($(`relSearch-${kind}`).value);
+      if (!related) {
+        return appSay("Pick a person from the search list first.", true);
+      }
+      checkLink(kind, related);
+      const result = await submitRelationshipChange(
+        `add_${kind}`, person, related);
+      await afterLink(kind, result);
+    })));
+
+  document.querySelectorAll("[data-rel-create]").forEach((b) =>
+    b.addEventListener("click", guard(async () => {
+      const kind = b.dataset.relCreate;
+      const first = $(`relNewFirst-${kind}`).value.trim();
+      const last = $(`relNewLast-${kind}`).value.trim();
+      if (!first) return appSay("Give the new person a first name.", true);
+      const related = await createPersonInline(first, last);
+      const result = await submitRelationshipChange(
+        `add_${kind}`, person, related);
+      if (result === "requested") {
+        appSay(`${fullName(related)} was created; the link itself ` +
+          `waits for approval.`);
+      }
+      await afterLink(kind, result);
+    })));
 }
+
 
 async function flyToPerson(personId) {
   // Make sure the person is visible: reveal the path from the focus
@@ -723,6 +1022,343 @@ async function searchPerson() {
   say("treeNotice", "");
   await flyToPerson(match.id);
 }
+
+// ---------------------------------------------------------------------------
+// Person editing + change-approval requests.
+// Edits to a purely local persona apply immediately. Edits to a persona
+// shared with another user (linked to their account, or connected to
+// their tree) become a change request for that user to approve — the
+// database guard triggers enforce the same rule for direct API writes.
+// ---------------------------------------------------------------------------
+const canEditCurrentTree = () =>
+  Boolean(state.currentTree && state.user &&
+          (state.currentTree.owner_id === state.user.id ||
+           ["owner", "editor"].includes(state.currentTree.my_role)));
+
+function approverFor(person) {
+  if (!isLive || !person) return null; // demo: edits apply locally
+  const treeOwners = Object.fromEntries(
+    state.trees.map((t) => [t.id, t.owner_id]));
+  return detectApprover({
+    person, currentUserId: state.user.id,
+    connections: state.connections,
+    connectionRequests: state.requests, treeOwners,
+  });
+}
+const usernameFor = (userId) =>
+  state.profilesById[userId]?.username || null;
+const approverLabel = (userId) => {
+  const username = usernameFor(userId);
+  return username ? `@${username}` : "another user";
+};
+
+async function createChangeRequest({ anchor, changeType, payload, related }) {
+  const summary = buildChangeSummary({
+    changeType, personName: fullName(anchor), payload,
+    relatedName: related ? fullName(related) : "",
+    requesterUsername: state.profile?.username || "",
+  });
+  const { error } = await supabase.rpc("create_change_request", {
+    p_tree_id: state.currentTree.id, p_person_id: anchor.id,
+    p_change_type: changeType, p_payload: payload,
+  });
+  if (error) {
+    if (error.code === "PGRST202" ||
+        /create_change_request|schema cache|not find/i.test(error.message || "")) {
+      throw new Error("Change approvals are not set up yet — run " +
+        "supabase/change-requests.sql in the Supabase SQL Editor, then retry.");
+    }
+    throw error;
+  }
+  return summary;
+}
+
+// Apply now if local, else send for approval. Returns "applied"|"requested".
+async function submitPersonChange({ person, changeType, payload = {},
+                                    related = null, direct }) {
+  const approverId = approverFor(person);
+  if (!approverId) {
+    await direct();
+    return "applied";
+  }
+  await createChangeRequest({ anchor: person, changeType, payload, related });
+  appSay(`This person is connected to ${approverLabel(approverId)} — ` +
+    `your change was sent for their approval.`);
+  return "requested";
+}
+
+async function refreshAndReopen(personId) {
+  await refresh();
+  if (personId && state.persons.some((p) => p.id === personId)) {
+    openPersonDetails(personId);
+  } else if (personId) {
+    $("personDetails").hidden = true;
+  }
+}
+
+// --- direct writes ---------------------------------------------------------
+async function directUpdatePerson(person, fields) {
+  if (!isLive) {
+    Object.assign(demo.persons.find((p) => p.id === person.id), fields);
+    demoSave(demo);
+    return;
+  }
+  const { error } = await supabase.from("persons").update(fields)
+    .eq("id", person.id).eq("tree_id", state.currentTree.id);
+  if (error) throw error;
+}
+
+async function directDeletePerson(person) {
+  if (!isLive) {
+    demo.persons = demo.persons.filter((p) => p.id !== person.id);
+    demo.parentChild = demo.parentChild.filter(
+      (r) => r.parent_id !== person.id && r.child_id !== person.id);
+    demo.partnerships = demo.partnerships.filter(
+      (r) => r.person_a_id !== person.id && r.person_b_id !== person.id);
+    for (const t of demo.trees) {
+      if (t.root_person_id === person.id) t.root_person_id = null;
+    }
+    demoSave(demo);
+    return;
+  }
+  const { error } = await supabase.from("persons").delete()
+    .eq("id", person.id).eq("tree_id", state.currentTree.id);
+  if (error) throw error;
+  if (person.photo_path) {
+    await supabase.storage.from("person-photos")
+      .remove([person.photo_path]).catch(() => {});
+  }
+}
+
+// changeType is from the subject's perspective: add_parent means
+// "related becomes subject's parent", etc.
+async function directRelationship(changeType, subject, related) {
+  const treeId = state.currentTree.id;
+  const adding = changeType.startsWith("add_");
+  if (changeType.endsWith("_spouse")) {
+    const [a, b] = [subject.id, related.id].sort();
+    if (!isLive) {
+      if (adding) {
+        if (!demo.partnerships.some((r) => r.tree_id === treeId &&
+            r.person_a_id === a && r.person_b_id === b)) {
+          demo.partnerships.push({ id: crypto.randomUUID(), tree_id: treeId,
+            person_a_id: a, person_b_id: b, status: "married" });
+        }
+      } else {
+        demo.partnerships = demo.partnerships.filter((r) =>
+          !(r.tree_id === treeId && r.person_a_id === a && r.person_b_id === b));
+      }
+      demoSave(demo);
+      return;
+    }
+    const query = adding
+      ? supabase.from("partnerships").insert({
+          tree_id: treeId, person_a_id: a, person_b_id: b,
+          created_by: state.user.id })
+      : supabase.from("partnerships").delete()
+          .eq("tree_id", treeId).eq("person_a_id", a).eq("person_b_id", b);
+    const { error } = await query;
+    if (error) throw error;
+    return;
+  }
+  const parentId = changeType.endsWith("_parent") ? related.id : subject.id;
+  const childId = changeType.endsWith("_parent") ? subject.id : related.id;
+  if (!isLive) {
+    if (adding) {
+      if (!demo.parentChild.some((r) => r.tree_id === treeId &&
+          r.parent_id === parentId && r.child_id === childId)) {
+        demo.parentChild.push({ tree_id: treeId,
+          parent_id: parentId, child_id: childId });
+      }
+    } else {
+      demo.parentChild = demo.parentChild.filter((r) =>
+        !(r.tree_id === treeId && r.parent_id === parentId &&
+          r.child_id === childId));
+    }
+    demoSave(demo);
+    return;
+  }
+  const query = adding
+    ? supabase.from("parent_child").insert({
+        tree_id: treeId, parent_id: parentId, child_id: childId,
+        created_by: state.user.id })
+    : supabase.from("parent_child").delete()
+        .eq("tree_id", treeId).eq("parent_id", parentId)
+        .eq("child_id", childId);
+  const { error } = await query;
+  if (error) throw error;
+}
+
+// Relationship change with conflict routing (either side may be shared).
+async function submitRelationshipChange(changeType, subject, related) {
+  const plan = planRelationshipChange({
+    changeType, subject, related, approverOf: approverFor,
+  });
+  if (!plan.conflict) {
+    await directRelationship(changeType, subject, related);
+    return "applied";
+  }
+  const anchor = plan.anchorPersonId === subject.id ? subject : related;
+  const other = anchor.id === subject.id ? related : subject;
+  await createChangeRequest({
+    anchor, changeType: plan.changeType,
+    payload: { related_person_id: other.id }, related: other,
+  });
+  appSay(`This involves a person connected to ` +
+    `${approverLabel(plan.approverId)} — your change was sent for ` +
+    `their approval.`);
+  return "requested";
+}
+
+async function createPersonInline(firstName, lastName) {
+  const treeId = state.currentTree.id;
+  if (!isLive) {
+    const person = { id: crypto.randomUUID(), tree_id: treeId,
+      first_name: firstName, last_name: lastName, maiden_name: "",
+      birth_date: null, birth_place: "", death_date: null, death_place: "",
+      is_living: true, phone: "", email: "", generation: null,
+      gender: null, notes: "", photo_path: null, photo_data: null,
+      linked_user_id: null };
+    demo.persons.push(person);
+    demoSave(demo);
+    return person;
+  }
+  const { data, error } = await supabase.from("persons").insert({
+    tree_id: treeId, created_by: state.user.id,
+    first_name: firstName, last_name: lastName,
+  }).select("*").single();
+  if (error) throw error;
+  return data;
+}
+
+// --- photo -----------------------------------------------------------------
+async function uploadPersonPhoto(person, file) {
+  if (!isLive) {
+    const dataUrl = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    const target = demo.persons.find((p) => p.id === person.id);
+    if (target) { target.photo_data = dataUrl; target.photo_path = "demo"; }
+    demoSave(demo);
+    return "demo";
+  }
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "-");
+  const path = `${state.currentTree.id}/${person.id}/` +
+    `${Date.now()}-${safeName}`;
+  const { error } = await supabase.storage.from("person-photos")
+    .upload(path, file, { upsert: true, contentType: file.type });
+  if (error) throw error;
+  return path;
+}
+
+async function submitPhotoChange(person, file) {
+  const approverId = approverFor(person);
+  const oldPath = person.photo_path;
+  const path = await uploadPersonPhoto(person, file);
+  if (!approverId) {
+    if (isLive) {
+      await directUpdatePerson(person, { photo_path: path });
+      if (oldPath && oldPath !== path) {
+        await supabase.storage.from("person-photos")
+          .remove([oldPath]).catch(() => {});
+      }
+    }
+    appSay("Photo updated.");
+    return "applied";
+  }
+  try {
+    await createChangeRequest({ anchor: person, changeType: "set_photo",
+      payload: { photo_path: path } });
+  } catch (e) {
+    await supabase.storage.from("person-photos").remove([path])
+      .catch(() => {});
+    throw e;
+  }
+  appSay(`This person is connected to ${approverLabel(approverId)} — ` +
+    `the new photo was sent for their approval.`);
+  return "requested";
+}
+
+async function submitRemovePhoto(person) {
+  const result = await submitPersonChange({
+    person, changeType: "remove_photo",
+    direct: async () => {
+      if (!isLive) {
+        const target = demo.persons.find((p) => p.id === person.id);
+        if (target) { target.photo_data = null; target.photo_path = null; }
+        demoSave(demo);
+        return;
+      }
+      await directUpdatePerson(person, { photo_path: null });
+      if (person.photo_path) {
+        await supabase.storage.from("person-photos")
+          .remove([person.photo_path]).catch(() => {});
+      }
+    },
+  });
+  if (result === "applied") appSay("Photo removed.");
+  return result;
+}
+
+// --- change request cards ----------------------------------------------------
+function changeRequestCard(r, incoming) {
+  const otherId = incoming ? r.requester_id : r.approver_id;
+  const other = state.profilesById[otherId]
+    ? `${esc(state.profilesById[otherId].display_name)} ` +
+      `(@${esc(state.profilesById[otherId].username)})`
+    : "Another user";
+  const photoPath = r.change_type === "set_photo"
+    ? r.payload?.photo_path : null;
+  return `<div class="request">
+    <strong>${incoming ? "From" : "To"} ${other}</strong>
+    <div>${esc(r.summary)}</div>
+    <div class="small muted">Status: ${esc(r.status)} ·
+      ${esc(new Date(r.created_at).toLocaleString())}</div>
+    ${incoming && r.status === "pending" && photoPath
+      ? `<img class="change-photo-preview" data-change-photo="${esc(photoPath)}"
+           alt="Proposed new photo" />` : ""}
+    ${incoming && r.status === "pending" ? `<div class="row">
+        <button class="primary" data-change-approve="${r.id}" type="button">Approve</button>
+        <button class="danger" data-change-reject="${r.id}" type="button">Reject</button>
+      </div>` : ""}
+    ${!incoming && r.status === "pending"
+      ? `<div class="row"><button data-change-cancel="${r.id}" type="button">Cancel request</button></div>`
+      : ""}
+  </div>`;
+}
+
+async function loadChangePhotoPreviews() {
+  if (!isLive) return;
+  for (const img of document.querySelectorAll("[data-change-photo]")) {
+    const path = img.dataset.changePhoto;
+    if (!state.changePhotoUrls[path]) {
+      const { data } = await supabase.storage.from("person-photos")
+        .createSignedUrl(path, 3600);
+      if (data?.signedUrl) state.changePhotoUrls[path] = data.signedUrl;
+    }
+    if (state.changePhotoUrls[path]) img.src = state.changePhotoUrls[path];
+    else img.alt = "Photo preview unavailable";
+  }
+}
+
+async function answerChangeRequest(requestId, action) {
+  try {
+    const rpc = { approve: "approve_change_request",
+                  reject: "reject_change_request",
+                  cancel: "cancel_change_request" }[action];
+    const { error } = await supabase.rpc(rpc, { p_request_id: requestId });
+    if (error) throw error;
+    await refresh();
+    appSay(action === "approve"
+      ? "Change approved and applied in their tree."
+      : action === "reject" ? "Change request rejected."
+      : "Change request cancelled.");
+  } catch (e) { appSay(e.message, true); }
+}
+
 
 function renderPeople() {
   const options = state.persons.map(
@@ -769,7 +1405,33 @@ function requestCard(r, incoming) {
 function renderConnections() {
   const incoming = state.requests.filter((r) => r.recipient_id === state.user.id);
   const sent = state.requests.filter((r) => r.requester_id === state.user.id);
-  const pending = incoming.filter((r) => r.status === "pending").length;
+  const incomingChanges = state.changeRequests
+    .filter((r) => r.approver_id === state.user.id);
+  const outgoingChanges = state.changeRequests
+    .filter((r) => r.requester_id === state.user.id);
+  const pending = incoming.filter((r) => r.status === "pending").length +
+    incomingChanges.filter((r) => r.status === "pending").length;
+  $("incomingChangeRequests").innerHTML = state.changeRequestsUnavailable
+    ? `<p class="muted">Change approvals are not set up yet — run
+         <code>supabase/change-requests.sql</code> in the Supabase SQL
+         Editor.</p>`
+    : incomingChanges.length
+      ? incomingChanges.map((r) => changeRequestCard(r, true)).join("")
+      : `<p class="muted">No change requests waiting for you.</p>`;
+  $("outgoingChangeRequests").innerHTML = outgoingChanges.length
+    ? outgoingChanges.map((r) => changeRequestCard(r, false)).join("")
+    : `<p class="muted">You haven't sent any change requests. Editing a
+         person connected to another user creates one.</p>`;
+  document.querySelectorAll("[data-change-approve]").forEach((b) =>
+    b.addEventListener("click", () =>
+      answerChangeRequest(b.dataset.changeApprove, "approve")));
+  document.querySelectorAll("[data-change-reject]").forEach((b) =>
+    b.addEventListener("click", () =>
+      answerChangeRequest(b.dataset.changeReject, "reject")));
+  document.querySelectorAll("[data-change-cancel]").forEach((b) =>
+    b.addEventListener("click", () =>
+      answerChangeRequest(b.dataset.changeCancel, "cancel")));
+  loadChangePhotoPreviews();
   $("pendingBadge").hidden = !pending;
   $("pendingBadge").textContent = pending || "";
   $("incomingRequests").innerHTML = incoming.length
@@ -847,39 +1509,38 @@ async function addPerson(form) {
     is_living: !form.death,
     gender: form.gender || null, notes: form.notes,
   };
-  let personId;
+  let created;
   if (!isLive) {
-    personId = crypto.randomUUID();
-    demo.persons.push({ id: personId, ...person });
-    if (form.parentId) demo.parentChild.push(
-      { tree_id: treeId, parent_id: form.parentId, child_id: personId });
-    if (form.spouseId) {
-      const [a, b] = [personId, form.spouseId].sort();
-      demo.partnerships.push({ id: crypto.randomUUID(), tree_id: treeId,
-        person_a_id: a, person_b_id: b, status: "married" });
-    }
+    created = { id: crypto.randomUUID(), maiden_name: "", death_place: "",
+      phone: "", email: "", generation: null, photo_path: null,
+      photo_data: null, linked_user_id: null, ...person };
+    demo.persons.push(created);
     demoSave(demo);
-    return;
+  } else {
+    const { data, error } = await supabase
+      .from("persons").insert(person).select("*").single();
+    if (error) throw error;
+    created = data;
   }
-  const { data, error } = await supabase
-    .from("persons").insert(person).select("id").single();
-  if (error) throw error;
-  personId = data.id;
-  if (form.parentId) {
-    const { error: e } = await supabase.from("parent_child").insert({
-      tree_id: treeId, parent_id: form.parentId, child_id: personId,
-      created_by: state.user.id,
-    });
-    if (e) throw e;
+  // Parent/spouse links: if that person is shared with another user,
+  // the link waits for their approval (the new person exists either way).
+  const messages = ["Person added."];
+  const byId = Object.fromEntries(state.persons.map((p) => [p.id, p]));
+  if (form.parentId && byId[form.parentId]) {
+    const result = await submitRelationshipChange(
+      "add_child", byId[form.parentId], created);
+    if (result === "requested") {
+      messages.push("Parent link sent for approval.");
+    }
   }
-  if (form.spouseId) {
-    const [a, b] = [personId, form.spouseId].sort(); // schema: a < b
-    const { error: e } = await supabase.from("partnerships").insert({
-      tree_id: treeId, person_a_id: a, person_b_id: b,
-      created_by: state.user.id,
-    });
-    if (e) throw e;
+  if (form.spouseId && byId[form.spouseId]) {
+    const result = await submitRelationshipChange(
+      "add_spouse", byId[form.spouseId], created);
+    if (result === "requested") {
+      messages.push("Spouse link sent for approval.");
+    }
   }
+  return messages.join(" ");
 }
 
 async function searchUsers(query) {
@@ -1649,7 +2310,7 @@ function wire() {
     e.preventDefault();
     if (!state.currentTree) return appSay("Create a tree first.", true);
     try {
-      await addPerson({
+      const message = await addPerson({
         first: $("pFirst").value.trim(), last: $("pLast").value.trim(),
         birth: $("pBirth").value, birthPlace: $("pBirthPlace").value.trim(),
         death: $("pDeath").value, gender: $("pGender").value,
@@ -1658,7 +2319,7 @@ function wire() {
       });
       e.target.reset();
       await refresh();
-      appSay("Person added.");
+      appSay(message);
     } catch (err) { appSay(err.message, true); }
   });
 

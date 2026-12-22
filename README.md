@@ -159,6 +159,9 @@ the migration makes the rule enforceable.
   (unit-tested in `tests/tree3d.test.mjs`) + lazy Three.js renderer
 - `supabase/one-tree-per-user.sql` — migration for existing databases
 - `supabase/link-me.sql` — "this is me" persona-linking migration
+- `editing.js` — pure edit validation / conflict detection / summaries
+  (unit-tested in `tests/editing.test.mjs`)
+- `supabase/change-requests.sql` — change-approval migration
 - `supabase/functions/login/index.ts` — username-login Edge Function
 - `supabase/schema.sql` — the full database: tables, RLS policies,
   triggers, RPCs (`create_family_tree`, `accept_connection_request`,
@@ -185,3 +188,34 @@ the function folder):
      the service-role key into this repo or the browser.
    - Until the function is deployed, email login keeps working and
      username login shows "not enabled yet — use your email".
+
+## Editing people + change approvals
+
+Open anyone's **Details** panel (click them in the 3D tree or the People
+list) to edit their info, add/replace/remove their photo, add or unlink
+parents, children and spouses (existing person or create-and-link), or
+delete the person (you cannot delete the persona linked to your own
+login until you link yourself to someone else).
+
+- **Purely local persona** → the change applies immediately.
+- **Shared persona** — linked to another user's account, or connected to
+  another user's tree — → the change does **not** apply. It becomes a
+  **change request** to that user (linked account wins if both apply),
+  who approves or rejects it in the **Connections** tab. The same rule
+  covers relationship changes where either side is shared, and deleting
+  a person whose relatives are shared. Database guard triggers enforce
+  this even for direct API writes; only the approver, or the approval
+  RPC itself, can write a shared persona.
+- Approving applies the change **in the requester's tree only** (v1).
+  The approver's own copy of the person is not auto-synced — that is
+  future work. A proposed photo can be previewed by the approver while
+  the request is pending (a storage policy grants read access to exactly
+  that one object).
+- Demo mode: edits apply locally in the browser; approvals need the
+  live app.
+
+**Deploy step for existing databases:** run
+[`supabase/change-requests.sql`](supabase/change-requests.sql) once in the
+Supabase SQL Editor (fresh installs get it from `schema.sql`). Until it
+runs, local edits still work, but editing a shared persona asks you to
+run the migration instead of applying silently.
