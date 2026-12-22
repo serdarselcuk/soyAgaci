@@ -399,7 +399,10 @@ function colorFor(person) {
   return AVATAR_COLORS[h % AVATAR_COLORS.length];
 }
 
-export async function createTree3D(container, { onPersonClick } = {}) {
+// onNodeGesture({ type: "click" | "parents" | "empty", personId })
+//   click   = short left/tap press on a node (or empty space -> "empty")
+//   parents = right-click (no drag) or touch long-press on a node
+export async function createTree3D(container, { onNodeGesture } = {}) {
   const THREE = await import("three");
   const { OrbitControls } = await import(
     "three/addons/controls/OrbitControls.js");
@@ -450,10 +453,12 @@ export async function createTree3D(container, { onPersonClick } = {}) {
   let layout = null;
   let destroyed = false;
   let camAnim = null;        // {fromPos,toPos,fromTarget,toTarget,t}
+  let selectedSprite = null; // pulsing selection highlight
+  let selectedBaseScale = 1;
   const textureCache = new Map(); // personId+url -> Promise<THREE.Texture>
 
-  function discTexture(person, photoUrl, isMe = false) {
-    const key = `${person.id}|${photoUrl || ""}|${isMe ? "me" : ""}`;
+  function discTexture(person, photoUrl, isMe = false, isSelected = false) {
+    const key = `${person.id}|${photoUrl || ""}|${isMe ? "me" : ""}|${isSelected ? "sel" : ""}`;
     if (textureCache.has(key)) return textureCache.get(key);
     const promise = new Promise((resolve) => {
       const size = 256;
@@ -461,16 +466,25 @@ export async function createTree3D(container, { onPersonClick } = {}) {
       canvas.width = canvas.height = size;
       const ctx = canvas.getContext("2d");
       const finish = () => {
+        if (isSelected) {
+          // Electric-cyan outer ring: selection, distinct from the
+          // white/gold "me" rings inside it.
+          ctx.beginPath();
+          ctx.arc(size / 2, size / 2, size / 2 - 3, 0, Math.PI * 2);
+          ctx.lineWidth = 9;
+          ctx.strokeStyle = "#38e1ff";
+          ctx.stroke();
+        }
         if (isMe) {
           // Bright double ring so "you" is unmistakable in space.
           ctx.beginPath();
-          ctx.arc(size / 2, size / 2, size / 2 - 3, 0, Math.PI * 2);
+          ctx.arc(size / 2, size / 2, size / 2 - (isSelected ? 14 : 3), 0, Math.PI * 2);
           ctx.lineWidth = 7;
           ctx.strokeStyle = "#ffffff";
           ctx.stroke();
         }
         ctx.beginPath();
-        ctx.arc(size / 2, size / 2, size / 2 - (isMe ? 13 : 7),
+        ctx.arc(size / 2, size / 2, size / 2 - (isSelected ? 24 : isMe ? 13 : 7),
                 0, Math.PI * 2);
         ctx.lineWidth = isMe ? 13 : 10;
         ctx.strokeStyle = isMe ? "#ffd76a" : "#d9a441";
@@ -598,16 +612,19 @@ export async function createTree3D(container, { onPersonClick } = {}) {
     scene.remove(group);
     group = null;
     pickables = [];
+    selectedSprite = null;
   }
 
   async function setData({ persons, parentChild, partnerships, rootId,
-                           focusId = null, meId = null, expanded,
+                           focusId = null, meId = null, selectedId = null,
+                           expanded,
                            expandedChildren, expandedParents,
                            expandAll = false, photoUrlFor }) {
     layout = computeLayout({ persons, parentChild, partnerships,
                              rootId, focusId, expanded, expandedChildren,
                              expandedParents, expandAll });
     layout.meId = meId;
+    layout.selectedId = selectedId;
     disposeGroup();
     group = new THREE.Group();
     scene.add(group);
@@ -641,8 +658,9 @@ export async function createTree3D(container, { onPersonClick } = {}) {
       if (!person || !pos) continue;
       jobs.push((async () => {
         const isMe = id === meId;
+        const isSelected = id === selectedId;
         const tex = await discTexture(person, photoUrlFor?.(person) || null,
-                                      isMe);
+                                      isMe, isSelected);
         if (destroyed || !group) return;
         const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
           map: tex, transparent: true, depthWrite: false,
@@ -653,6 +671,10 @@ export async function createTree3D(container, { onPersonClick } = {}) {
         sprite.userData.personId = id;
         group.add(sprite);
         pickables.push(sprite);
+        if (isSelected) {
+          selectedSprite = sprite;
+          selectedBaseScale = scale;
+        }
 
         const label = new THREE.Sprite(new THREE.SpriteMaterial({
           map: labelTexture(
@@ -707,10 +729,29 @@ export async function createTree3D(container, { onPersonClick } = {}) {
     };
   }
 
-  function focusPerson(id, distance = 15) {
+  function focusPerson(id, options = {}) {
     const pos = layout?.positions.get(id);
     if (!pos) return false;
-    flyTo(new THREE.Vector3(pos.x, pos.y, pos.z), distance);
+    const { gentle = false, distance = 15 } =
+      typeof options === "number" ? { distance: options } : options;
+    const target = new THREE.Vector3(pos.x, pos.y, pos.z);
+    if (gentle) {
+      // Already looking near this person: just retarget, keep the
+      // camera where it is instead of yanking the view around.
+      const targetGap = controls.target.distanceTo(target);
+      const camGap = camera.position.distanceTo(target);
+      if (targetGap < 7 && camGap < 24) {
+        camAnim = {
+          fromPos: camera.position.clone(),
+          toPos: camera.position.clone(),
+          fromTarget: controls.target.clone(),
+          toTarget: target,
+          t: 0,
+        };
+        return true;
+      }
+    }
+    flyTo(target, distance);
     return true;
   }
 
@@ -736,28 +777,86 @@ export async function createTree3D(container, { onPersonClick } = {}) {
     };
   }
 
-  // Click vs drag: only a short, near-stationary press counts as a click.
+  // Gestures vs orbit drag:
+  //   short left/tap press, near-stationary -> "click" (node or empty)
+  //   right-click without drag              -> "parents" (node only);
+  //     right-DRAG still pans via OrbitControls
+  //   touch long-press (~500ms, no drag)    -> "parents" (node only)
+  //   any real drag / pinch                 -> orbit only, no gesture
   const raycaster = new THREE.Raycaster();
-  let downAt = null;
-  renderer.domElement.addEventListener("pointerdown", (e) => {
-    downAt = { x: e.clientX, y: e.clientY, t: performance.now() };
-  });
-  renderer.domElement.addEventListener("pointerup", (e) => {
-    if (!downAt) return;
-    const moved = Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y);
-    const dt = performance.now() - downAt.t;
-    downAt = null;
-    if (moved > 6 || dt > 450) return;
+  const activePointers = new Set();
+  let press = null; // {id,x,y,t,button,pointerType,longTimer,longFired}
+
+  function pick(clientX, clientY) {
     const rect = renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(
-      ((e.clientX - rect.left) / rect.width) * 2 - 1,
-      -((e.clientY - rect.top) / rect.height) * 2 + 1);
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
     const hit = raycaster.intersectObjects(pickables, false)[0];
-    if (hit?.object.userData.personId) {
-      onPersonClick?.(hit.object.userData.personId, e.clientX, e.clientY);
+    return hit?.object.userData.personId || null;
+  }
+  function cancelPress() {
+    if (press?.longTimer) clearTimeout(press.longTimer);
+    press = null;
+  }
+
+  renderer.domElement.addEventListener("contextmenu", (e) => {
+    e.preventDefault(); // right-click is our parents gesture on canvas
+  });
+  renderer.domElement.addEventListener("pointerdown", (e) => {
+    activePointers.add(e.pointerId);
+    if (activePointers.size > 1) { cancelPress(); return; } // pinch
+    press = { id: e.pointerId, x: e.clientX, y: e.clientY,
+              t: performance.now(), button: e.button,
+              pointerType: e.pointerType, longTimer: null,
+              longFired: false };
+    if (e.pointerType === "touch" && e.button === 0) {
+      press.longTimer = setTimeout(() => {
+        if (!press || press.id !== e.pointerId) return;
+        const personId = pick(press.x, press.y);
+        if (personId) {
+          press.longFired = true;
+          navigator.vibrate?.(15);
+          onNodeGesture?.({ type: "parents", personId });
+        }
+      }, 500);
     }
   });
+  renderer.domElement.addEventListener("pointermove", (e) => {
+    if (!press || press.id !== e.pointerId) return;
+    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10 &&
+        press.longTimer) {
+      clearTimeout(press.longTimer); // it became a drag, not a hold
+      press.longTimer = null;
+    }
+  });
+  renderer.domElement.addEventListener("pointerup", (e) => {
+    activePointers.delete(e.pointerId);
+    if (!press || press.id !== e.pointerId) return;
+    const { x, y, t, button, longFired } = press;
+    cancelPress();
+    if (longFired) return; // long-press already handled it
+    const moved = Math.hypot(e.clientX - x, e.clientY - y);
+    const dt = performance.now() - t;
+    if (moved > 6 || dt > 450) return; // drag / orbit, not a click
+    const personId = pick(e.clientX, e.clientY);
+    if (button === 2) {
+      // Right-click: parents toggle on a node; empty space does nothing
+      // (right-drag pan must never deselect by accident).
+      if (personId) onNodeGesture?.({ type: "parents", personId });
+      return;
+    }
+    if (button !== 0) return;
+    onNodeGesture?.(personId ? { type: "click", personId }
+                              : { type: "empty", personId: null });
+  });
+  const endPointer = (e) => {
+    activePointers.delete(e.pointerId);
+    if (press?.id === e.pointerId) cancelPress();
+  };
+  renderer.domElement.addEventListener("pointercancel", endPointer);
+  renderer.domElement.addEventListener("pointerleave", endPointer);
 
   function resize() {
     const w = container.clientWidth || 800;
@@ -783,6 +882,11 @@ export async function createTree3D(container, { onPersonClick } = {}) {
       controls.target.lerpVectors(camAnim.fromTarget, camAnim.toTarget, k);
       if (camAnim.t >= 1) camAnim = null;
     }
+    if (selectedSprite) {
+      const pulse = 1 + Math.sin(performance.now() / 280) * 0.055;
+      const scale = selectedBaseScale * pulse;
+      selectedSprite.scale.set(scale, scale, 1);
+    }
     controls.update();
     renderer.render(scene, camera);
   }
@@ -795,6 +899,7 @@ export async function createTree3D(container, { onPersonClick } = {}) {
     getLayout: () => layout,
     destroy() {
       destroyed = true;
+      cancelPress();
       cancelAnimationFrame(raf);
       observer.disconnect();
       disposeGroup();

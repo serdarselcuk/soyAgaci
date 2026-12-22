@@ -4,14 +4,15 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222a";
-import { classifyIdentifier } from "./identifier.js?v=20261222a";
+  from "./importer.js?v=20261222b";
+import { classifyIdentifier } from "./identifier.js?v=20261222b";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222a";
+  from "./tree3d.js?v=20261222b";
+import { nodeInteraction } from "./interaction.js?v=20261222b";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222a";
+  from "./editing.js?v=20261222b";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -36,7 +37,8 @@ const state = {
   authMode: "login", photoUrls: {}, photoNotice: "",
   expanded: new Set(), expandedParents: new Set(), expandAll: false,
   expandedTreeId: null, expansionKey: null, activeView: "tree",
-  menuPersonId: null, mePickerOpen: false,
+  selectedPersonId: null, detailsOpen: false, detailsPersonId: null,
+  mePickerOpen: false,
 };
 
 function say(id, text, isError = false) {
@@ -439,6 +441,7 @@ async function setMe(personId) {
       }
     }
     state.mePickerOpen = false;
+    state.selectedPersonId = personId;
     state.expansionKey = null; // re-centre the space view on me
     tree3dFramedTreeId = null;
     await refresh();
@@ -547,6 +550,13 @@ async function renderTree() {
     notice.textContent = "";
     return;
   }
+  if (state.selectedPersonId &&
+      !state.persons.some((person) => person.id === state.selectedPersonId)) {
+    state.selectedPersonId = null;
+    state.detailsOpen = false;
+    state.detailsPersonId = null;
+    $("personDetails").hidden = true;
+  }
   const focusId = focusPersonId();
   if (state.expansionKey !== `${state.currentTree.id}:${focusId || ""}`) {
     resetExpansion();
@@ -568,7 +578,7 @@ async function renderTree() {
       if (!tree3dLoading) {
         stage.innerHTML = `<p class="tree-empty">Loading the 3D tree…</p>`;
         tree3dLoading = createTree3D(stage, {
-          onPersonClick: openPersonMenu,
+          onNodeGesture: handleNodeGesture,
         }).then((instance) => { tree3d = instance; stage.querySelector(".tree-empty")?.remove(); })
           .finally(() => { tree3dLoading = null; });
       }
@@ -583,6 +593,7 @@ async function renderTree() {
       rootId: state.currentTree.root_person_id || null,
       focusId,
       meId: mePerson()?.id || null,
+      selectedId: state.selectedPersonId,
       expandedChildren: state.expanded,
       expandedParents: state.expandedParents,
       expandAll: state.expandAll,
@@ -631,8 +642,9 @@ function toggleChildren(personId) {
   materialiseExpansion();
   if (state.expanded.has(personId)) state.expanded.delete(personId);
   else state.expanded.add(personId);
-  closePersonMenu();
-  refreshTree3D(personId);
+  refreshTree3D().then(() =>
+    tree3d?.focusPerson(personId, { gentle: true }));
+  updateDetailsToggleButtons(personId);
 }
 function toggleParents(personId) {
   materialiseExpansion();
@@ -641,41 +653,102 @@ function toggleParents(personId) {
   } else {
     state.expandedParents.add(personId);
   }
-  closePersonMenu();
-  refreshTree3D(personId);
+  refreshTree3D().then(() =>
+    tree3d?.focusPerson(personId, { gentle: true }));
+  updateDetailsToggleButtons(personId);
 }
 
-// Click a person -> children, parents (when they have hidden parents,
-// so ancestors are reachable from me), details.
-function openPersonMenu(personId, clientX, clientY) {
-  const graph = currentGraph();
-  const person = graph.byId.get(personId);
-  if (!person) return;
-  state.menuPersonId = personId;
-  const kids = graph.childrenOf.get(personId) || [];
-  const expanded = state.expanded.has(personId);
-  $("personMenuName").textContent = fullName(person);
-  const btn = $("personMenuChildren");
-  btn.disabled = !kids.length;
-  btn.textContent = !kids.length
-    ? "No children in this tree"
-    : expanded ? `Hide children (${kids.length})`
-               : `Show children (${kids.length})`;
-  const parents = graph.parentsOf.get(personId) || [];
-  const parentsBtn = $("personMenuParents");
-  parentsBtn.hidden = !parents.length;
-  parentsBtn.textContent = state.expandedParents.has(personId)
-    ? `Hide parents (${parents.length})`
-    : `Show parents (${parents.length})`;
-  const menu = $("personMenu");
-  menu.hidden = false;
-  const w = 220, h = 200;
-  menu.style.left = `${Math.max(8, Math.min(clientX + 10, innerWidth - w - 8))}px`;
-  menu.style.top = `${Math.max(8, Math.min(clientY + 10, innerHeight - h - 8))}px`;
+// Node gestures (see interaction.js for the pure state logic):
+//   click unselected -> select + Details; click selected -> children;
+//   right-click / long-press -> parents; empty click / Esc -> deselect.
+let toastTimer = null;
+function treeToast(text) {
+  const toast = $("treeToast");
+  toast.textContent = text;
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 2200);
 }
-function closePersonMenu() {
-  $("personMenu").hidden = true;
-  state.menuPersonId = null;
+
+function applyInteraction(event) {
+  const graph = currentGraph();
+  const personId = event.personId ?? state.selectedPersonId;
+  const result = nodeInteraction(
+    { selectedId: state.selectedPersonId, detailsOpen: state.detailsOpen },
+    { ...event,
+      hasChildren: Boolean(personId &&
+        (graph.childrenOf.get(personId) || []).length),
+      hasParents: Boolean(personId &&
+        (graph.parentsOf.get(personId) || []).length) });
+  state.selectedPersonId = result.state.selectedId;
+  state.detailsOpen = result.state.detailsOpen;
+  for (const action of result.actions) {
+    if (action === "select") renderTree(); // move the highlight ring
+    else if (action === "deselect") renderTree();
+    else if (action === "open-details" && state.selectedPersonId) {
+      if ($("personDetails").hidden ||
+          state.detailsPersonId !== state.selectedPersonId) {
+        openPersonDetails(state.selectedPersonId);
+      } else {
+        updateDetailsToggleButtons(state.selectedPersonId);
+      }
+    } else if (action === "close-details") {
+      state.detailsPersonId = null;
+      $("personDetails").hidden = true;
+    } else if (action === "toggle-children") {
+      toggleChildren(state.selectedPersonId);
+    } else if (action === "toggle-parents") {
+      toggleParents(state.selectedPersonId);
+    } else if (action === "hint-no-children") {
+      treeToast("No children in this tree");
+    } else if (action === "hint-no-parents") {
+      treeToast("No parents in this tree");
+    } else if (action === "focus-gentle") {
+      tree3d?.focusPerson(state.selectedPersonId, { gentle: true });
+    } else if (action === "focus") {
+      tree3d?.focusPerson(state.selectedPersonId);
+    }
+  }
+  return result;
+}
+
+function handleNodeGesture({ type, personId }) {
+  applyInteraction({ type, personId });
+}
+
+function deselectPerson() {
+  applyInteraction({ type: "escape" });
+}
+
+// Labels/state for the explicit children/parents buttons in Details,
+// so the gestures are never the only way. Updated in place after a
+// toggle so an open edit form is not wiped by a re-render.
+function detailsToggleLabels(personId) {
+  const graph = currentGraph();
+  const kids = graph.childrenOf.get(personId) || [];
+  const parents = graph.parentsOf.get(personId) || [];
+  const kidsShown = state.expandAll || state.expanded.has(personId);
+  const parentsShown = state.expandAll ||
+    state.expandedParents.has(personId);
+  return {
+    children: !kids.length ? "No children"
+      : `${kidsShown ? "Hide" : "Show"} children (${kids.length})`,
+    childrenDisabled: !kids.length,
+    parents: !parents.length ? "No parents"
+      : `${parentsShown ? "Hide" : "Show"} parents (${parents.length})`,
+    parentsDisabled: !parents.length,
+  };
+}
+function updateDetailsToggleButtons(personId) {
+  const kidsBtn = $("detailsToggleChildren");
+  const parentsBtn = $("detailsToggleParents");
+  if (!kidsBtn || !parentsBtn ||
+      state.selectedPersonId !== personId) return;
+  const labels = detailsToggleLabels(personId);
+  kidsBtn.textContent = labels.children;
+  kidsBtn.disabled = labels.childrenDisabled;
+  parentsBtn.textContent = labels.parents;
+  parentsBtn.disabled = labels.parentsDisabled;
 }
 
 function initials(person) {
@@ -693,8 +766,11 @@ function openPersonDetails(personId) {
   const graph = currentGraph();
   const person = graph.byId.get(personId);
   if (!person) return;
-  closePersonMenu();
+  state.selectedPersonId = personId;
+  state.detailsOpen = true;
+  state.detailsPersonId = personId;
   const editable = canEditCurrentTree();
+  const toggleLabels = detailsToggleLabels(personId);
   const approverId = approverFor(person);
   const years = [person.birth_date?.slice(0, 4),
                  person.death_date?.slice(0, 4)]
@@ -750,6 +826,17 @@ function openPersonDetails(personId) {
       of applying straight away.</p>` : ""}
     ${!isLive && editable ? `<p class="muted small">Demo mode: edits
       apply locally in this browser; change approvals need the live app.</p>` : ""}
+    <div class="row details-toggle-row">
+      <button type="button" id="detailsToggleChildren"
+        ${toggleLabels.childrenDisabled ? "disabled" : ""}>
+        ${esc(toggleLabels.children)}</button>
+      <button type="button" id="detailsToggleParents"
+        ${toggleLabels.parentsDisabled ? "disabled" : ""}>
+        ${esc(toggleLabels.parents)}</button>
+    </div>
+    <p class="muted small">Tip: click ${esc(fullName(person))} again in
+      the tree to toggle children; right-click (or long-press) for
+      parents.</p>
     <dl class="details-rows">
       ${row("Born", [person.birth_date, person.birth_place]
         .filter(Boolean).join(" · "))}
@@ -822,6 +909,11 @@ function openPersonDetails(personId) {
     ${relSection("Children", "child", graph.childrenOf.get(personId) || [])}`;
   $("personDetails").hidden = false;
 
+  $("detailsToggleChildren").addEventListener("click", () =>
+    applyInteraction({ type: "key-children" }));
+  $("detailsToggleParents").addEventListener("click", () =>
+    applyInteraction({ type: "parents",
+                       personId: state.selectedPersonId }));
   document.querySelectorAll("[data-fly]").forEach((b) =>
     b.addEventListener("click", () => flyToPerson(b.dataset.fly)));
   document.querySelector("[data-set-me]")?.addEventListener("click",
@@ -916,6 +1008,9 @@ function openPersonDetails(personId) {
     });
     if (result === "applied") {
       appSay(`${fullName(person)} deleted.`);
+      state.selectedPersonId = null;
+      state.detailsOpen = false;
+      state.detailsPersonId = null;
       $("personDetails").hidden = true;
       await refresh();
     } else {
@@ -1005,6 +1100,7 @@ async function flyToPerson(personId) {
   } else if (!revealed) {
     state.expandAll = true; // disconnected branch: show everything
   }
+  state.selectedPersonId = personId;
   if (state.activeView !== "tree") {
     document.querySelector('[data-view="tree"]')?.click();
   }
@@ -1092,6 +1188,11 @@ async function refreshAndReopen(personId) {
   if (personId && state.persons.some((p) => p.id === personId)) {
     openPersonDetails(personId);
   } else if (personId) {
+    if (state.selectedPersonId === personId) {
+      state.selectedPersonId = null;
+      state.detailsOpen = false;
+      state.detailsPersonId = null;
+    }
     $("personDetails").hidden = true;
   }
 }
@@ -2185,7 +2286,9 @@ async function handleResetPassword(event) {
 async function logout() {
   if (isLive) await supabase.auth.signOut();
   tree3d?.destroy(); tree3d = null;
-  closePersonMenu();
+  state.selectedPersonId = null;
+  state.detailsOpen = false;
+  state.detailsPersonId = null;
   $("personDetails").hidden = true;
   state.user = null; state.profile = null; state.trees = [];
   state.currentTree = null;
@@ -2209,7 +2312,6 @@ function wire() {
       document.querySelectorAll(".view").forEach(
         (v) => { v.hidden = v.id !== `view-${tab.dataset.view}`; });
       state.activeView = tab.dataset.view;
-      closePersonMenu();
       if (state.activeView === "tree") renderTree();
     }));
 
@@ -2219,8 +2321,13 @@ function wire() {
     if (e.key === "Enter") { e.preventDefault(); searchPerson(); }
   });
   $("treeCenterMe").addEventListener("click", async () => {
+    // Select me (or root) and centre; Details stays as it was — open
+    // panel follows to me, closed panel stays closed.
     resetExpansion();
+    const focusId = focusPersonId();
+    state.selectedPersonId = focusId;
     await refreshTree3D();
+    if (state.detailsOpen && focusId) openPersonDetails(focusId);
     tree3d?.resetView();
   });
   $("treeExpandAll").addEventListener("click", () => {
@@ -2230,6 +2337,9 @@ function wire() {
   $("treeCollapseAll").addEventListener("click", async () => {
     // Back to my neighbourhood (or the root's, until me is linked).
     resetExpansion();
+    if (!state.selectedPersonId) {
+      state.selectedPersonId = focusPersonId();
+    }
     await refreshTree3D();
     tree3d?.resetView();
   });
@@ -2249,27 +2359,20 @@ function wire() {
     renderMeBanner();
     $("meSearch")?.focus();
   });
-  $("personMenuChildren").addEventListener("click", () => {
-    if (state.menuPersonId) toggleChildren(state.menuPersonId);
-  });
-  $("personMenuParents").addEventListener("click", () => {
-    if (state.menuPersonId) toggleParents(state.menuPersonId);
-  });
-  $("personMenuDetails").addEventListener("click", () => {
-    if (state.menuPersonId) openPersonDetails(state.menuPersonId);
-  });
-  $("personDetailsClose").addEventListener("click", () => {
-    $("personDetails").hidden = true;
-  });
-  document.addEventListener("click", (e) => {
-    if (!$("personMenu").hidden && !$("personMenu").contains(e.target)) {
-      closePersonMenu();
-    }
-  });
+  $("personDetailsClose").addEventListener("click", deselectPerson);
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      closePersonMenu();
-      $("personDetails").hidden = true;
+    if (e.key === "Escape") { deselectPerson(); return; }
+    if (state.activeView !== "tree" || !state.selectedPersonId) return;
+    const target = e.target;
+    if (target?.closest?.("input, textarea, select, [contenteditable]")) {
+      return; // typing in a form: arrows belong to the field
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      applyInteraction({ type: "key-children" });
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      applyInteraction({ type: "key-parents" });
     }
   });
 

@@ -121,13 +121,20 @@ in a queue. Until you link yourself it starts from the tree root the
 same way. Disconnected branches only appear with **Expand all**.
 
 - **Drag** to orbit, **scroll / pinch** to zoom, right-drag to pan.
-- **Click a person** → **Show/Hide children**, **Show/Hide parents**
-  (when they have hidden parents — showing parents also shows
-  siblings, which is how you walk up to ancestors), or **Details**
-  (big photo, dates, places, parents/spouse/children — click a
-  relative there to fly to them). Gold **+N** = hidden children,
-  **↑N** = hidden parents.
-- **★ Center on me** returns to your neighbourhood; **My family**
+- **Click a person** → they are selected (pulsing cyan ring) and
+  **Details** opens (big photo, dates, places, parents/spouse/children
+  — click a relative there to fly to them). **Click them again** →
+  show/hide their **children**. **Right-click** (or **long-press** on
+  touch) → show/hide their **parents** (also shows siblings, which is
+  how you walk up to ancestors). Click empty space or press **Esc**
+  to deselect; with someone selected, **↓** toggles children and
+  **↑** toggles parents. The Details panel also has explicit
+  **Show/Hide children** and **Show/Hide parents** buttons, so no
+  gesture is the only way. Gold **+N** = hidden children, **↑N** =
+  hidden parents.
+- **★ Center on me** returns to your neighbourhood and selects you
+  (Details stays open if it was open, closed if it was closed);
+  **My family**
   collapses back to it; **Expand all** shows everyone (camera stays
   centred on you rather than zooming out to fit the whole tree);
   **Find a person** search reveals the path to them and flies there.
@@ -155,6 +162,8 @@ the migration makes the rule enforceable.
   (`node --test tests/importer.test.mjs`)
 - `config.js` — Supabase URL + publishable key
 - `identifier.js` — email-vs-username login classification (unit-tested)
+- `interaction.js` — pure node-gesture state logic (select / children /
+  parents / deselect), unit-tested
 - `tree3d.js` — 3D space tree: pure layout/expand-collapse logic
   (unit-tested in `tests/tree3d.test.mjs`) + lazy Three.js renderer
 - `supabase/one-tree-per-user.sql` — migration for existing databases

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261222a" />
+  <link rel="stylesheet" href="styles.css?v=20261222b" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -151,11 +151,14 @@
           </div>
         </div>
         <p class="muted small tree-hint">Drag to orbit · scroll or pinch to
-          zoom · click a person for <strong>children</strong>,
-          <strong>parents</strong> or <strong>details</strong>. Gold
-          <strong>+N</strong> = hidden children, <strong>↑N</strong> =
-          hidden parents. <span id="treePhotoMeta"></span></p>
+          zoom · <strong>click</strong> a person for details ·
+          <strong>click again</strong> for children ·
+          <strong>right-click / long-press</strong> for parents ·
+          click empty space to deselect. Gold <strong>+N</strong> =
+          hidden children, <strong>↑N</strong> = hidden parents.
+          <span id="treePhotoMeta"></span></p>
         <div id="treeStage" class="tree-stage"></div>
+        <div id="treeToast" class="tree-toast" role="status" hidden></div>
         <p id="treeNotice" class="message" role="status"></p>
         <div id="treeCanvas" class="tree-canvas" hidden></div>
       </section>
@@ -288,14 +291,6 @@
     </section>
   </main>
 
-  <!-- Person click menu: children / parents / details -->
-  <div id="personMenu" class="person-menu" hidden>
-    <div id="personMenuName" class="person-menu-name"></div>
-    <button id="personMenuChildren" type="button">Show children</button>
-    <button id="personMenuParents" type="button" hidden>Show parents</button>
-    <button id="personMenuDetails" type="button">Details</button>
-  </div>
-
   <!-- Person details slide-over -->
   <aside id="personDetails" class="person-details" hidden
          aria-label="Person details">
@@ -336,7 +331,7 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261222a"></script>
-  <script type="module" src="app.js?v=20261222a"></script>
+  <script src="config.js?v=20261222b"></script>
+  <script type="module" src="app.js?v=20261222b"></script>
 </body>
 </html>
