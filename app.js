@@ -4,8 +4,10 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261221c";
-import { classifyIdentifier } from "./identifier.js?v=20261221c";
+  from "./importer.js?v=20261221d";
+import { classifyIdentifier } from "./identifier.js?v=20261221d";
+import { buildGraph, ancestorsOf, pickRoot, createTree3D }
+  from "./tree3d.js?v=20261221d";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -25,7 +27,8 @@ const state = {
   user: null, profile: null, trees: [], currentTree: null,
   persons: [], parentChild: [], partnerships: [],
   requests: [], connections: [], recipient: null, accepting: null,
-  authMode: "login",
+  authMode: "login", photoUrls: {}, expanded: new Set(),
+  expandedTreeId: null, activeView: "tree", menuPersonId: null,
 };
 
 function say(id, text, isError = false) {
@@ -123,9 +126,32 @@ async function loadProfileAndTrees() {
   state.trees = trees.map((t) => ({ ...t, my_role: roleByTree[t.id] }));
 }
 
+// Batch signed URLs for person photos (private bucket). Refreshed on
+// every tree load; failures just mean initials avatars.
+async function loadPhotoUrls() {
+  state.photoUrls = {};
+  if (!isLive) return;
+  const paths = [...new Set(state.persons
+    .map((person) => person.photo_path).filter(Boolean))];
+  if (!paths.length) return;
+  try {
+    const { data, error } = await supabase.storage
+      .from("person-photos").createSignedUrls(paths, 3600);
+    if (error) throw error;
+    for (const entry of data || []) {
+      if (entry.signedUrl && !entry.error) {
+        state.photoUrls[entry.path] = entry.signedUrl;
+      }
+    }
+  } catch { /* photos are decorative here; initials fallback covers it */ }
+}
+const photoUrlFor = (person) =>
+  (person?.photo_path && state.photoUrls[person.photo_path]) || null;
+
 async function loadTreeData() {
   if (!state.currentTree) {
     state.persons = []; state.parentChild = []; state.partnerships = [];
+    state.photoUrls = {};
     return;
   }
   const treeId = state.currentTree.id;
@@ -133,6 +159,7 @@ async function loadTreeData() {
     state.persons = demo.persons.filter((p) => p.tree_id === treeId);
     state.parentChild = demo.parentChild.filter((r) => r.tree_id === treeId);
     state.partnerships = demo.partnerships.filter((r) => r.tree_id === treeId);
+    state.photoUrls = {}; // demo: initials avatars
     return;
   }
   const [persons, links, partners] = await Promise.all([
@@ -145,6 +172,7 @@ async function loadTreeData() {
   state.persons = persons.data;
   state.parentChild = links.data;
   state.partnerships = partners.data;
+  await loadPhotoUrls();
 }
 
 async function loadRequestsAndConnections() {
@@ -257,7 +285,7 @@ function spouseNames(personId) {
     .filter(Boolean);
 }
 
-function renderTree() {
+function renderTreeFallback() {
   const canvas = $("treeCanvas");
   if (!state.currentTree) {
     canvas.innerHTML = `<p class="muted">Create a tree to get started.</p>`;
@@ -286,7 +314,9 @@ function renderTree() {
     const p = byId[id];
     const spouses = spouseNames(id);
     const kids = (childrenOf[id] || []).map(node).join("");
+    const url = photoUrlFor(p);
     return `<li><span class="person-node">
+        ${url ? `<img class="avatar" src="${esc(url)}" alt="" /> ` : ""}
         <strong>${esc(fullName(p))}</strong>
         ${spouses.length ? `<span class="spouse">⚭ ${esc(spouses.join(", "))}</span>` : ""}
         <small>${esc([years(p), p.birth_place].filter(Boolean).join(" · "))}</small>
@@ -303,6 +333,214 @@ function renderTree() {
         `not linked to a parent yet — see the People tab.</p>` : "");
 }
 
+
+// ---------------------------------------------------------------------------
+// 3D space tree
+// ---------------------------------------------------------------------------
+let tree3d = null;
+let tree3dLoading = null;
+let tree3dFailed = false;
+let tree3dFramedTreeId = null;
+
+function currentGraph() {
+  return buildGraph(state.persons, state.parentChild, state.partnerships);
+}
+function currentRootId(graph) {
+  return pickRoot(state.persons, graph,
+                  state.currentTree?.root_person_id || null);
+}
+// Start: root expanded two generations deep.
+function resetExpansion() {
+  const graph = currentGraph();
+  const root = currentRootId(graph);
+  state.expanded = new Set();
+  if (root) {
+    state.expanded.add(root);
+    for (const child of graph.childrenOf.get(root) || []) {
+      state.expanded.add(child);
+    }
+  }
+  state.expandedTreeId = state.currentTree?.id || null;
+}
+
+async function renderTree() {
+  const stage = $("treeStage");
+  const notice = $("treeNotice");
+  if (!state.currentTree || !state.persons.length) {
+    tree3d?.destroy(); tree3d = null;
+    stage.innerHTML = `<p class="tree-empty">${state.currentTree
+      ? "No people yet. Add the first person in the People tab, or import your Excel file."
+      : "Create your tree to get started."}</p>`;
+    $("treeCanvas").hidden = true;
+    notice.textContent = "";
+    return;
+  }
+  if (state.expandedTreeId !== state.currentTree.id) resetExpansion();
+  $("treeSearchList").innerHTML = state.persons
+    .map((person) => `<option value="${esc(fullName(person))}"></option>`)
+    .join("");
+  if (state.activeView !== "tree") return; // lazy: build when tab shown
+  if (tree3dFailed) { showTreeFallback(); return; }
+  try {
+    if (!tree3d) {
+      if (!tree3dLoading) {
+        stage.innerHTML = `<p class="tree-empty">Loading the 3D tree…</p>`;
+        tree3dLoading = createTree3D(stage, {
+          onPersonClick: openPersonMenu,
+        }).then((instance) => { tree3d = instance; stage.querySelector(".tree-empty")?.remove(); })
+          .finally(() => { tree3dLoading = null; });
+      }
+      await tree3dLoading;
+    }
+    $("treeCanvas").hidden = true;
+    stage.hidden = false;
+    await tree3d.setData({
+      persons: state.persons,
+      parentChild: state.parentChild,
+      partnerships: state.partnerships,
+      rootId: state.currentTree.root_person_id || null,
+      expanded: state.expanded,
+      photoUrlFor,
+    });
+    notice.textContent = "";
+    if (tree3dFramedTreeId !== state.currentTree.id) {
+      tree3dFramedTreeId = state.currentTree.id;
+      tree3d.resetView();
+    }
+  } catch (e) {
+    tree3dFailed = true;
+    tree3d?.destroy(); tree3d = null;
+    showTreeFallback(
+      "3D view could not load (WebGL or network) — showing the list view.");
+  }
+}
+
+function showTreeFallback(message) {
+  $("treeStage").hidden = true;
+  $("treeCanvas").hidden = false;
+  if (message) say("treeNotice", message, true);
+  renderTreeFallback();
+}
+
+async function refreshTree3D(focusId = null) {
+  await renderTree();
+  if (focusId) tree3d?.focusPerson(focusId);
+}
+
+function toggleChildren(personId) {
+  if (state.expanded.has(personId)) state.expanded.delete(personId);
+  else state.expanded.add(personId);
+  closePersonMenu();
+  refreshTree3D(personId);
+}
+
+// Click a person -> exactly two options: children, details.
+function openPersonMenu(personId, clientX, clientY) {
+  const graph = currentGraph();
+  const person = graph.byId.get(personId);
+  if (!person) return;
+  state.menuPersonId = personId;
+  const kids = graph.childrenOf.get(personId) || [];
+  const expanded = state.expanded.has(personId);
+  $("personMenuName").textContent = fullName(person);
+  const btn = $("personMenuChildren");
+  btn.disabled = !kids.length;
+  btn.textContent = !kids.length
+    ? "No children in this tree"
+    : expanded ? `Hide children (${kids.length})`
+               : `Show children (${kids.length})`;
+  const menu = $("personMenu");
+  menu.hidden = false;
+  const w = 210, h = 150;
+  menu.style.left = `${Math.max(8, Math.min(clientX + 10, innerWidth - w - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(clientY + 10, innerHeight - h - 8))}px`;
+}
+function closePersonMenu() {
+  $("personMenu").hidden = true;
+  state.menuPersonId = null;
+}
+
+function initials(person) {
+  return `${(person.first_name || "?")[0]}${(person.last_name || "")[0] || ""}`
+    .toUpperCase();
+}
+function avatarHtml(person, cls = "avatar") {
+  const url = photoUrlFor(person);
+  return url
+    ? `<img class="${cls}" src="${esc(url)}" alt="" loading="lazy" />`
+    : `<span class="${cls} avatar-initials" aria-hidden="true">${esc(initials(person))}</span>`;
+}
+
+function openPersonDetails(personId) {
+  const graph = currentGraph();
+  const person = graph.byId.get(personId);
+  if (!person) return;
+  closePersonMenu();
+  const years = [person.birth_date?.slice(0, 4),
+                 person.death_date?.slice(0, 4)]
+    .filter(Boolean).join(" – ");
+  const relButton = (id) => {
+    const rel = graph.byId.get(id);
+    return rel ? `<button type="button" class="details-rel"
+        data-fly="${rel.id}">${avatarHtml(rel)}
+        <span>${esc(fullName(rel))}</span></button>` : "";
+  };
+  const section = (title, ids) => ids.length
+    ? `<dt>${title}</dt><dd>${ids.map(relButton).join("")}</dd>` : "";
+  const row = (label, value) => value
+    ? `<dt>${label}</dt><dd>${esc(value)}</dd>` : "";
+  const url = photoUrlFor(person);
+  $("personDetailsBody").innerHTML = `
+    ${url ? `<img class="details-photo" src="${esc(url)}" alt="" />`
+          : `<div class="details-photo details-initials">${esc(initials(person))}</div>`}
+    <h2>${esc(fullName(person))}</h2>
+    ${years ? `<p class="details-years">${esc(years)}</p>` : ""}
+    <dl class="details-rows">
+      ${row("Born", [person.birth_date, person.birth_place]
+        .filter(Boolean).join(" · "))}
+      ${row("Died", [person.death_date, person.death_place]
+        .filter(Boolean).join(" · "))}
+      ${row("Generation", person.generation)}
+      ${row("Phone", person.phone)}
+      ${row("Email", person.email)}
+      ${section("Parents", graph.parentsOf.get(personId) || [])}
+      ${section("Spouse / partner", graph.spousesOf.get(personId) || [])}
+      ${section("Children", graph.childrenOf.get(personId) || [])}
+      ${row("Notes", person.notes)}
+    </dl>`;
+  $("personDetails").hidden = false;
+  document.querySelectorAll("[data-fly]").forEach((b) =>
+    b.addEventListener("click", () => flyToPerson(b.dataset.fly)));
+}
+
+async function flyToPerson(personId) {
+  // Make sure the person is visible: expand their ancestor chain.
+  const graph = currentGraph();
+  for (const ancestor of ancestorsOf(personId, graph)) {
+    state.expanded.add(ancestor);
+  }
+  if (state.activeView !== "tree") {
+    document.querySelector('[data-view="tree"]')?.click();
+  }
+  await refreshTree3D(personId);
+  openPersonDetails(personId);
+}
+
+async function searchPerson() {
+  const query = $("treeSearch").value.trim().toLowerCase();
+  if (!query) return;
+  const match = state.persons.find(
+    (person) => fullName(person).toLowerCase() === query) ||
+    state.persons.find(
+      (person) => fullName(person).toLowerCase().includes(query));
+  if (!match) {
+    say("treeNotice", `Nobody matching “${$("treeSearch").value}”.`, true);
+    return;
+  }
+  say("treeNotice", "");
+  await flyToPerson(match.id);
+}
+
 function renderPeople() {
   const options = state.persons.map(
     (p) => `<option value="${p.id}">${esc(fullName(p))}</option>`).join("");
@@ -311,9 +549,13 @@ function renderPeople() {
   $("myPersona").innerHTML = options ||
     `<option value="">Add a person to your tree first</option>`;
   $("peopleList").innerHTML = state.persons.length
-    ? state.persons.map((p) => `<li><strong>${esc(fullName(p))}</strong>
-        <small>${esc([p.birth_date, p.birth_place].filter(Boolean).join(" · ") || "—")}</small></li>`).join("")
+    ? state.persons.map((p) => `<li class="person-row" data-person="${p.id}"
+        title="Open details">${avatarHtml(p)}
+        <span><strong>${esc(fullName(p))}</strong>
+        <small>${esc([p.birth_date, p.birth_place].filter(Boolean).join(" · ") || "—")}</small></span></li>`).join("")
     : `<li class="muted">Nobody here yet.</li>`;
+  document.querySelectorAll("[data-person]").forEach((li) =>
+    li.addEventListener("click", () => openPersonDetails(li.dataset.person)));
 }
 
 function requestCard(r, incoming) {
@@ -1088,6 +1330,9 @@ async function handleResetPassword(event) {
 
 async function logout() {
   if (isLive) await supabase.auth.signOut();
+  tree3d?.destroy(); tree3d = null;
+  closePersonMenu();
+  $("personDetails").hidden = true;
   state.user = null; state.profile = null; state.trees = [];
   state.currentTree = null;
   renderAll();
@@ -1109,7 +1354,52 @@ function wire() {
         (t) => t.classList.toggle("active", t === tab));
       document.querySelectorAll(".view").forEach(
         (v) => { v.hidden = v.id !== `view-${tab.dataset.view}`; });
+      state.activeView = tab.dataset.view;
+      closePersonMenu();
+      if (state.activeView === "tree") renderTree();
     }));
+
+  // 3D tree toolbar + person menu/details
+  $("treeSearchBtn").addEventListener("click", searchPerson);
+  $("treeSearch").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); searchPerson(); }
+  });
+  $("treeExpandAll").addEventListener("click", () => {
+    const graph = currentGraph();
+    state.expanded = new Set(state.persons
+      .filter((person) => (graph.childrenOf.get(person.id) || []).length)
+      .map((person) => person.id));
+    refreshTree3D();
+  });
+  $("treeCollapseAll").addEventListener("click", () => {
+    resetExpansion();
+    // Collapse = root level only (root expanded, children shown).
+    const graph = currentGraph();
+    const root = currentRootId(graph);
+    state.expanded = new Set(root ? [root] : []);
+    refreshTree3D(root);
+  });
+  $("treeResetView").addEventListener("click", () => tree3d?.resetView());
+  $("personMenuChildren").addEventListener("click", () => {
+    if (state.menuPersonId) toggleChildren(state.menuPersonId);
+  });
+  $("personMenuDetails").addEventListener("click", () => {
+    if (state.menuPersonId) openPersonDetails(state.menuPersonId);
+  });
+  $("personDetailsClose").addEventListener("click", () => {
+    $("personDetails").hidden = true;
+  });
+  document.addEventListener("click", (e) => {
+    if (!$("personMenu").hidden && !$("personMenu").contains(e.target)) {
+      closePersonMenu();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closePersonMenu();
+      $("personDetails").hidden = true;
+    }
+  });
 
   $("newTreeBtn").addEventListener("click", () => {
     $("newTreeForm").hidden = !$("newTreeForm").hidden;

@@ -104,6 +104,29 @@ instead of text fields.
 Demo mode can preview an import but cannot write it — importing needs a
 real, logged-in account.
 
+## The 3D tree view
+
+The **Tree** tab shows your family in 3D space: each person is a glowing
+photo disc (or initials when they have no photo) with their name, parents
+link down to children, and spouses sit side by side with a gold dashed
+link. It starts at the tree root with two generations open; a gold
+**+N** badge means N children are hidden.
+
+- **Drag** to orbit, **scroll / pinch** to zoom, right-drag to pan.
+- **Click a person** → two options: **Show/Hide children** or
+  **Details** (big photo, dates, places, parents/spouse/children —
+  click a relative there to fly to them).
+- **Find a person** search flies the camera to them, opening their
+  ancestor chain. **Expand all / Collapse / Reset view** are in the
+  toolbar.
+- Photos come from the private `person-photos` bucket via short-lived
+  signed URLs, refreshed each time the tree loads. If the import report
+  said photos were uploaded, they appear automatically — no re-import
+  needed. If it said "Photos: none selected", re-import with the
+  `resimler/` files selected to add them.
+- If WebGL or the Three.js CDN is unavailable, the tab falls back to
+  the plain list view with a notice.
+
 ## Files
 
 - `index.html`, `styles.css`, `app.js` — the UI (auth, trees, people,
@@ -113,6 +136,8 @@ real, logged-in account.
   (`node --test tests/importer.test.mjs`)
 - `config.js` — Supabase URL + publishable key
 - `identifier.js` — email-vs-username login classification (unit-tested)
+- `tree3d.js` — 3D space tree: pure layout/expand-collapse logic
+  (unit-tested in `tests/tree3d.test.mjs`) + lazy Three.js renderer
 - `supabase/one-tree-per-user.sql` — migration for existing databases
 - `supabase/functions/login/index.ts` — username-login Edge Function
 - `supabase/schema.sql` — the full database: tables, RLS policies,

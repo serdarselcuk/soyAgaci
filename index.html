@@ -4,7 +4,13 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261221c" />
+  <link rel="stylesheet" href="styles.css?v=20261221d" />
+  <script type="importmap">
+    { "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    } }
+  </script>
 </head>
 <body>
   <header class="topbar">
@@ -112,9 +118,28 @@
 
       <p id="appMessage" class="message" role="status"></p>
 
-      <!-- Tree view -->
+      <!-- Tree view: 3D space tree with 2D fallback -->
       <section id="view-tree" class="view">
-        <div id="treeCanvas" class="tree-canvas"></div>
+        <div class="tree-toolbar">
+          <div class="tree-search">
+            <input id="treeSearch" list="treeSearchList"
+                   placeholder="Find a person…" autocomplete="off" />
+            <datalist id="treeSearchList"></datalist>
+            <button id="treeSearchBtn" type="button">Find</button>
+          </div>
+          <div class="row">
+            <button id="treeExpandAll" type="button" class="small">Expand all</button>
+            <button id="treeCollapseAll" type="button" class="small">Collapse</button>
+            <button id="treeResetView" type="button" class="small">Reset view</button>
+          </div>
+        </div>
+        <p class="muted small tree-hint">Drag to orbit · scroll or pinch to
+          zoom · click a person for <strong>children</strong> or
+          <strong>details</strong>. A gold <strong>+N</strong> badge means
+          N children are hidden.</p>
+        <div id="treeStage" class="tree-stage"></div>
+        <p id="treeNotice" class="message" role="status"></p>
+        <div id="treeCanvas" class="tree-canvas" hidden></div>
       </section>
 
       <!-- People view -->
@@ -234,6 +259,21 @@
     </section>
   </main>
 
+  <!-- Person click menu: children or details -->
+  <div id="personMenu" class="person-menu" hidden>
+    <div id="personMenuName" class="person-menu-name"></div>
+    <button id="personMenuChildren" type="button">Show children</button>
+    <button id="personMenuDetails" type="button">Details</button>
+  </div>
+
+  <!-- Person details slide-over -->
+  <aside id="personDetails" class="person-details" hidden
+         aria-label="Person details">
+    <button id="personDetailsClose" class="details-close" type="button"
+            aria-label="Close details">✕</button>
+    <div id="personDetailsBody"></div>
+  </aside>
+
   <!-- Accept-request dialog: recipient defines their side -->
   <dialog id="acceptDialog">
     <form id="acceptForm" method="dialog">
@@ -266,7 +306,7 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261221c"></script>
-  <script type="module" src="app.js?v=20261221c"></script>
+  <script src="config.js?v=20261221d"></script>
+  <script type="module" src="app.js?v=20261221d"></script>
 </body>
 </html>
