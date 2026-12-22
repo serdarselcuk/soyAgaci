@@ -70,13 +70,39 @@ connection request so the accept flow can be tried end to end.
 The old Excel columns map onto `persons` (`Adi/Soyadi`, `Dogum Tarihi/Yeri`,
 `Olum Tarihi`, `Telefon`, `Email`, `Fotograf`, `Nesil`); `Esi` (spouse) and
 `Baba/Anne Adi` (parents) become `partnerships` / `parent_child` rows
-instead of text fields. An importer for `aileAgaci.xlsx` is the natural
-next step once the live database exists.
+instead of text fields.
+
+## Importing the legacy Excel file
+
+1. Download `aileAgaci.xlsx` and the `resimler/` photos from the private
+   archive repo (`soyAgaci-private-archive`) to your computer. Keep them
+   off the public repo — the sheet contains birth dates, emails and photos.
+2. Log in on the site and open the **Import** tab.
+3. Choose a name for the new tree (default “Imported family tree”), select
+   `aileAgaci.xlsx`, and optionally select the photo files from `resimler/`.
+4. Check the preview: rows, people to create, parents/spouses matched to a
+   row vs created, ambiguous namesakes, and date warnings. Nothing is
+   written until you click **Import into new tree**.
+5. The import always creates a **brand-new tree**; it never merges into an
+   existing one. Parents/spouses named in the sheet who have no row of
+   their own are created as people (siblings share them), year-only /
+   unknown / unreadable dates are preserved in each person's notes, and
+   photos upload to the private `person-photos` bucket matched by the
+   `Fotograf` filename.
+6. If anything fails midway, the report says exactly how far it got; the
+   partial tree can be deleted from that same report and the import
+   retried (a retry creates another new tree, so nothing duplicates).
+
+Demo mode can preview an import but cannot write it — importing needs a
+real, logged-in account.
 
 ## Files
 
 - `index.html`, `styles.css`, `app.js` — the UI (auth, trees, people,
-  connection requests; demo mode when unconfigured)
+  connection requests, Excel import; demo mode when unconfigured)
+- `importer.js` — pure Excel parsing/name-resolution logic for the import
+  (no DOM/Supabase), unit-tested in `tests/importer.test.mjs`
+  (`node --test tests/importer.test.mjs`)
 - `config.js` — Supabase URL + publishable key
 - `supabase/schema.sql` — the full database: tables, RLS policies,
   triggers, RPCs (`create_family_tree`, `accept_connection_request`,

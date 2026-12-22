@@ -103,6 +103,7 @@
           <button class="tab view-tab" data-view="connections" type="button">
             Connections <span id="pendingBadge" class="badge" hidden></span>
           </button>
+          <button class="tab view-tab" data-view="import" type="button">Import</button>
         </div>
       </div>
 
@@ -142,6 +143,33 @@
             <h3>People in this tree</h3>
             <ul id="peopleList" class="people-list"></ul>
           </div>
+        </div>
+      </section>
+
+      <!-- Import view -->
+      <section id="view-import" class="view" hidden>
+        <div class="card">
+          <h3>Import from Excel</h3>
+          <p class="muted small">Import the legacy spreadsheet
+            (<code>aileAgaci.xlsx</code>) into a <strong>brand-new tree</strong> —
+            it never merges into an existing tree. Parents and spouses who
+            are named in the sheet but have no row of their own are created
+            as people so the tree stays connected. You will see a preview
+            before anything is written.</p>
+          <label>New tree name
+            <input id="importTreeName" value="Imported family tree" /></label>
+          <label>Excel file (.xlsx)
+            <input id="importFile" type="file" accept=".xlsx" /></label>
+          <label>Photos (optional, select the files from the
+            <code>resimler</code> folder)
+            <input id="importPhotos" type="file" accept="image/*" multiple /></label>
+          <div id="importPreview" class="import-preview" hidden></div>
+          <div class="row">
+            <button id="importBtn" class="primary" type="button" disabled>
+              Import into new tree</button>
+          </div>
+          <p id="importStatus" class="message" role="status"></p>
+          <div id="importReport"></div>
         </div>
       </section>
 

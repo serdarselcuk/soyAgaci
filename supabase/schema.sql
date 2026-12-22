@@ -356,6 +356,9 @@ to authenticated;
 -- The UI passes username/display_name in signUp options.data.
 -- ----------------------------------------------------------------------------
 
+-- NOTE: no ::citext casts in here — with search_path = '' the unqualified
+-- citext type does not resolve and signup fails with a 500. Plain text
+-- compares/inserts fine against the citext column.
 create or replace function private.handle_new_user()
 returns trigger
 language plpgsql security definer set search_path = ''
@@ -369,7 +372,7 @@ begin
     v_username := 'user_' || substr(replace(new.id::text, '-', ''), 1, 10);
   end if;
 
-  while exists (select 1 from public.profiles p where p.username = v_username::citext) loop
+  while exists (select 1 from public.profiles p where p.username = v_username) loop
     v_suffix := v_suffix + 1;
     v_username := left(v_username, 26) || '_' || v_suffix::text;
   end loop;
@@ -377,7 +380,7 @@ begin
   insert into public.profiles (id, username, display_name)
   values (
     new.id,
-    v_username::citext,
+    v_username,
     coalesce(nullif(trim(new.raw_user_meta_data ->> 'display_name'), ''), v_username)
   )
   on conflict (id) do nothing;

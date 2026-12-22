@@ -3,6 +3,9 @@
 // so the whole flow — including accepting a connection request and
 // defining the persona-to-persona link — can be tried before setup.
 
+import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
+  from "./importer.js";
+
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
 
@@ -378,7 +381,7 @@ async function createTree(name, rootFirst, rootLast) {
     }
     demoSave(demo);
     state.currentTree = tree;
-    return;
+    return tree;
   }
   const { data, error } = await supabase.rpc("create_family_tree", {
     p_name: name, p_description: "",
@@ -386,6 +389,7 @@ async function createTree(name, rootFirst, rootLast) {
   });
   if (error) throw error;
   state.currentTree = data;
+  return data;
 }
 
 async function addPerson(form) {
@@ -566,6 +570,305 @@ async function acceptRequest() {
 }
 
 // ---------------------------------------------------------------------------
+// Excel import (legacy aileAgaci.xlsx -> a brand-new tree)
+// Pure parsing/resolution lives in importer.js; this is the UI + writes.
+// ---------------------------------------------------------------------------
+let importPlan = null;
+let importBusy = false;
+const SHEETJS_URL =
+  "https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js";
+
+function loadSheetJs() {
+  if (window.XLSX) return Promise.resolve(window.XLSX);
+  return new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = SHEETJS_URL;
+    script.onload = () => window.XLSX
+      ? resolve(window.XLSX)
+      : reject(new Error("Excel reader loaded but did not initialise."));
+    script.onerror = () => reject(new Error(
+      "Could not load the Excel reader from the CDN. Check your " +
+      "connection and select the file again to retry."));
+    document.head.appendChild(script);
+  });
+}
+
+const importSay = (t, e) => say("importStatus", t, e);
+
+async function handleImportFile(file) {
+  importPlan = null;
+  $("importBtn").disabled = true;
+  $("importPreview").hidden = true;
+  $("importReport").innerHTML = "";
+  if (!file) return;
+  importSay("Reading spreadsheet…");
+  try {
+    const XLSX = await loadSheetJs();
+    const data = await file.arrayBuffer();
+    const workbook = XLSX.read(data, { type: "array", cellDates: true });
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    if (!sheet) throw new Error("The workbook has no sheets.");
+    const grid = XLSX.utils.sheet_to_json(sheet,
+      { header: 1, defval: null, raw: true });
+    const headers = (grid[0] || []).map((h) => String(h ?? ""));
+    if (!looksLikeLegacySheet(headers)) {
+      throw new Error(
+        "This does not look like the legacy family sheet — expected " +
+        "columns Nesil, Adi, Soyadi, Baba Adi, Anne Adi, … in row 1.");
+    }
+    const rows = [];
+    grid.slice(1).forEach((cells, i) => {
+      if (!cells || cells.every((c) => c === null || c === "")) return;
+      const row = { _sheetRow: i + 2 };
+      headers.forEach((h, j) => { if (h) row[h] = cells[j] ?? null; });
+      rows.push(row);
+    });
+    if (!rows.length) throw new Error("No data rows found under the header.");
+    importPlan = buildImportPlan(rows);
+    renderImportPreview();
+    $("importBtn").disabled = false;
+    importSay(isLive
+      ? "Preview ready — nothing has been written yet."
+      : "Preview ready. Demo mode can preview but not import: " +
+        "log in with a real account to write to the database.");
+  } catch (e) {
+    importSay(e.message, true);
+  }
+}
+
+function renderImportPreview() {
+  const s = importPlan.stats;
+  const photoFiles = [...($("importPhotos").files || [])];
+  const photoMatch = photoFiles.length
+    ? matchPhotoFiles(importPlan, photoFiles) : null;
+  const line = (label, value) =>
+    `<tr><td>${esc(label)}</td><td>${esc(value)}</td></tr>`;
+  const warnings = [...importPlan.warnings];
+  if (s.fatherAmbiguous || s.motherAmbiguous || s.spouseAmbiguous) {
+    warnings.push(
+      `${s.fatherAmbiguous + s.motherAmbiguous + s.spouseAmbiguous} ` +
+      `name(s) matched multiple rows (namesakes); a separate person was ` +
+      `planned instead of guessing which row was meant.`);
+  }
+  if (s.birthYearOnly || s.birthUnknown || s.birthMalformed) {
+    warnings.push(
+      `${s.birthYearOnly} birth year(s) only, ${s.birthUnknown} unknown, ` +
+      `${s.birthMalformed} unreadable — raw values are kept in notes.`);
+  }
+  if (s.deathUnknown) {
+    warnings.push(`${s.deathUnknown} person(s) marked deceased with unknown death date.`);
+  }
+  if (s.skippedSelfLinks || s.skippedCycleLinks) {
+    warnings.push(
+      `${s.skippedSelfLinks + s.skippedCycleLinks} link(s) skipped ` +
+      `(self-reference or cycle).`);
+  }
+  $("importPreview").innerHTML = `
+    <strong>Preview — importing will create a new tree
+      “${esc($("importTreeName").value.trim() || "Imported family tree")}”</strong>
+    <table>
+      ${line("Spreadsheet rows", s.rows)}
+      ${line("People from rows", s.rowPersons)}
+      ${line("Created fathers (named, no row)", s.createdFathers)}
+      ${line("Created mothers (named, no row)", s.createdMothers)}
+      ${line("Created spouses (named, no row)", s.createdSpouses)}
+      ${line("Total people to create", s.totalPersons)}
+      ${line("Parent links", s.parentLinks)}
+      ${line("Partnerships", s.partnerships)}
+      ${line("Fathers matched to a row", s.fatherMatched)}
+      ${line("Mothers matched (row or father's spouse)", s.motherMatched)}
+      ${line("Spouses matched to a row", s.spouseMatched)}
+      ${line("Photos referenced in sheet", s.photosReferenced)}
+      ${photoMatch ? line("Selected photo files matched",
+        `${photoMatch.matched.length} of ${photoFiles.length}`) : ""}
+    </table>
+    ${warnings.length
+      ? `<ul>${warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}`;
+  $("importPreview").hidden = false;
+}
+
+async function insertChunks(table, rows, select, onProgress) {
+  const inserted = [];
+  const CHUNK = 200;
+  for (let i = 0; i < rows.length; i += CHUNK) {
+    const slice = rows.slice(i, i + CHUNK);
+    let query = supabase.from(table).insert(slice);
+    if (select) query = query.select(select);
+    const { data, error } = await query;
+    if (error) throw error;
+    if (data) inserted.push(...data);
+    onProgress?.(Math.min(i + CHUNK, rows.length), rows.length);
+  }
+  return inserted;
+}
+
+async function runImport() {
+  if (!importPlan || importBusy) return;
+  if (!isLive) {
+    importSay("Demo mode cannot import — log in with a real account " +
+      "(Supabase connected) and try again. The preview above is exact.", true);
+    return;
+  }
+  const treeName = $("importTreeName").value.trim() || "Imported family tree";
+  importBusy = true;
+  $("importBtn").disabled = true;
+  $("importReport").innerHTML = "";
+  const plan = importPlan;
+  const progress = { stage: "creating the new tree", people: 0,
+                     parentLinks: 0, partnerships: 0, photos: 0 };
+  let tree = null;
+  try {
+    tree = await createTree(treeName, "", "");
+    const treeId = tree.id;
+
+    progress.stage = "inserting people";
+    const personRows = plan.persons.map((p) => ({
+      tree_id: treeId, created_by: state.user.id,
+      first_name: p.first_name, last_name: p.last_name,
+      gender: p.gender, birth_date: p.birth_date,
+      birth_place: p.birth_place, death_date: p.death_date,
+      is_living: p.is_living, phone: p.phone, email: p.email,
+      notes: p.notes, generation: p.generation, legacy_id: p.legacy_id,
+    }));
+    const inserted = await insertChunks("persons", personRows,
+      "id, legacy_id",
+      (done, total) => importSay(`Inserting people… ${done}/${total}`));
+    progress.people = inserted.length;
+    const idByLegacy = Object.fromEntries(
+      inserted.map((r) => [r.legacy_id, r.id]));
+    const idByKey = {};
+    for (const p of plan.persons) idByKey[p.key] = idByLegacy[p.legacy_id];
+    if (plan.persons.some((p) => !idByKey[p.key])) {
+      throw new Error("Some people were not returned after insert; " +
+        "stopping before linking relationships.");
+    }
+
+    progress.stage = "inserting parent links";
+    await insertChunks("parent_child", plan.parentLinks.map((l) => ({
+      tree_id: treeId, parent_id: idByKey[l.parentKey],
+      child_id: idByKey[l.childKey], created_by: state.user.id,
+    })), null,
+    (done, total) => importSay(`Linking parents… ${done}/${total}`));
+    progress.parentLinks = plan.parentLinks.length;
+
+    progress.stage = "inserting partnerships";
+    await insertChunks("partnerships", plan.partnerships.map((l) => {
+      const [a, b] = [idByKey[l.aKey], idByKey[l.bKey]].sort(); // schema: a < b
+      return { tree_id: treeId, person_a_id: a, person_b_id: b,
+               created_by: state.user.id };
+    }), null,
+    (done, total) => importSay(`Linking partners… ${done}/${total}`));
+    progress.partnerships = plan.partnerships.length;
+
+    // Point the tree at its earliest-generation person (best effort).
+    if (plan.rootKey && idByKey[plan.rootKey]) {
+      await supabase.from("family_trees")
+        .update({ root_person_id: idByKey[plan.rootKey] }).eq("id", treeId);
+    }
+
+    // Photos: match selected files to Fotograf filenames, upload to the
+    // private bucket at <tree_id>/<person_id>/<filename>.
+    progress.stage = "uploading photos";
+    const photoFiles = [...($("importPhotos").files || [])];
+    let photoReport = "";
+    if (photoFiles.length) {
+      const { matched, unmatchedFiles, missingFilenames } =
+        matchPhotoFiles(plan, photoFiles);
+      let uploaded = 0;
+      const failures = [];
+      for (const { file, person } of matched) {
+        const filename = file.name.split(/[\\/]/).pop();
+        const path = `${treeId}/${idByKey[person.key]}/${filename}`;
+        importSay(`Uploading photos… ${uploaded + failures.length + 1}/${matched.length}`);
+        const { error: upErr } = await supabase.storage
+          .from("person-photos")
+          .upload(path, file, { upsert: true, contentType: file.type || undefined });
+        if (upErr) { failures.push(filename); continue; }
+        const { error: updErr } = await supabase.from("persons")
+          .update({ photo_path: path }).eq("id", idByKey[person.key]);
+        if (updErr) { failures.push(filename); continue; }
+        uploaded++;
+      }
+      progress.photos = uploaded;
+      photoReport = `<p>Photos: ${uploaded} uploaded, ` +
+        `${unmatchedFiles.length} selected file(s) matched nobody, ` +
+        `${missingFilenames.length} referenced photo(s) were not selected` +
+        `${failures.length ? `, ${failures.length} failed` : ""}.</p>`;
+    } else if (plan.stats.photosReferenced) {
+      photoReport = `<p>Photos: none selected ` +
+        `(${plan.stats.photosReferenced} referenced in the sheet).</p>`;
+    }
+
+    const s = plan.stats;
+    $("importReport").innerHTML = `
+      <div class="import-preview">
+        <strong>Import complete 🌳</strong>
+        <p>Created tree “${esc(treeName)}” with ${progress.people} people
+          (${s.rowPersons} from rows, ${s.createdFathers} created fathers,
+          ${s.createdMothers} created mothers, ${s.createdSpouses} created
+          spouses), ${progress.parentLinks} parent links and
+          ${progress.partnerships} partnerships.</p>
+        ${photoReport}
+        <div class="row">
+          <button id="importViewTreeBtn" type="button">View imported tree</button>
+          <button id="importDeleteTreeBtn" class="danger" type="button">
+            Delete this imported tree</button>
+        </div>
+      </div>`;
+    importSay("Import complete.");
+    wireImportReportButtons(treeId);
+    state.currentTree = tree;
+    await refresh();
+  } catch (e) {
+    // Honest partial-state report: the new tree (and whatever landed in
+    // it) stays; nothing was merged into any pre-existing tree.
+    $("importReport").innerHTML = `
+      <div class="import-preview">
+        <strong>Import stopped while ${esc(progress.stage)}.</strong>
+        <p>${esc(e.message)}</p>
+        <p>Inserted so far: ${progress.people} people,
+          ${progress.parentLinks} parent links,
+          ${progress.partnerships} partnerships, ${progress.photos} photos.
+          ${tree ? `These are in the new tree “${esc(treeName)}” — your ` +
+            `other trees were not touched. You can delete that tree and ` +
+            `retry; a retry always creates another new tree, so partial ` +
+            `data never duplicates into the same tree.` : ""}</p>
+        ${tree ? `<div class="row">
+          <button id="importDeleteTreeBtn" class="danger" type="button">
+            Delete the partial tree</button></div>` : ""}
+      </div>`;
+    importSay("Import failed — see the report below.", true);
+    if (tree) {
+      wireImportReportButtons(tree.id);
+      state.currentTree = tree;
+      await refresh().catch(() => {});
+    }
+  } finally {
+    importBusy = false;
+    $("importBtn").disabled = false;
+  }
+}
+
+function wireImportReportButtons(treeId) {
+  $("importViewTreeBtn")?.addEventListener("click", () => {
+    document.querySelector('[data-view="tree"]')?.click();
+  });
+  $("importDeleteTreeBtn")?.addEventListener("click", async () => {
+    if (!confirm("Delete this imported tree and everyone in it? " +
+                 "Uploaded photo files may remain in storage.")) return;
+    try {
+      const { error } = await supabase.from("family_trees")
+        .delete().eq("id", treeId);
+      if (error) throw error;
+      $("importReport").innerHTML = "";
+      importSay("Imported tree deleted. You can run the import again.");
+      if (state.currentTree?.id === treeId) state.currentTree = null;
+      await refresh();
+    } catch (e) { importSay(e.message, true); }
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Auth
 // ---------------------------------------------------------------------------
 function setAuthMode(mode) {
@@ -740,6 +1043,16 @@ function wire() {
       appSay("Person added.");
     } catch (err) { appSay(err.message, true); }
   });
+
+  $("importFile").addEventListener("change", (e) =>
+    handleImportFile(e.target.files?.[0] || null));
+  $("importPhotos").addEventListener("change", () => {
+    if (importPlan) renderImportPreview();
+  });
+  $("importTreeName").addEventListener("input", () => {
+    if (importPlan) renderImportPreview();
+  });
+  $("importBtn").addEventListener("click", runImport);
 
   $("userSearchBtn").addEventListener("click", async () => {
     try {
