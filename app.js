@@ -4,21 +4,21 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222d";
-import { classifyIdentifier } from "./identifier.js?v=20261222d";
+  from "./importer.js?v=20261222f";
+import { classifyIdentifier } from "./identifier.js?v=20261222f";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222d";
-import { nodeInteraction } from "./interaction.js?v=20261222d";
+  from "./tree3d.js?v=20261222f";
+import { nodeInteraction } from "./interaction.js?v=20261222f";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222d";
+  from "./editing.js?v=20261222f";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222d";
+  from "./i18n.js?v=20261222f";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, effectiveInviteStatus, invitePreviewState }
-  from "./invitations.js?v=20261222d";
+  from "./invitations.js?v=20261222f";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -772,8 +772,9 @@ function toggleParents(personId) {
 }
 
 // Node gestures (see interaction.js for the pure state logic):
-//   click unselected -> select + Details; click selected -> children;
-//   right-click / long-press -> parents; empty click / Esc -> deselect.
+//   click -> select/focus only; double-click -> Details;
+//   right-click / long-press -> context menu (children/parents/details);
+//   empty click / Esc -> deselect.
 let toastTimer = null;
 function treeToast(text) {
   const toast = $("treeToast");
@@ -808,6 +809,10 @@ function applyInteraction(event) {
     } else if (action === "close-details") {
       state.detailsPersonId = null;
       $("personDetails").hidden = true;
+    } else if (action === "open-menu") {
+      openNodeMenu(event.x, event.y);
+    } else if (action === "close-menu") {
+      $("nodeMenu").hidden = true;
     } else if (action === "toggle-children") {
       toggleChildren(state.selectedPersonId);
     } else if (action === "toggle-parents") {
@@ -825,9 +830,40 @@ function applyInteraction(event) {
   return result;
 }
 
-function handleNodeGesture({ type, personId }) {
-  applyInteraction({ type, personId });
+function handleNodeGesture({ type, personId, x, y }) {
+  applyInteraction({ type, personId, x, y });
 }
+
+// Context menu for a node (right-click / long-press): explicit options
+// for children, parents, and details — gestures are never the only way.
+function openNodeMenu(x = innerWidth / 2, y = innerHeight / 2) {
+  const personId = state.selectedPersonId;
+  if (!personId) return;
+  const labels = detailsToggleLabels(personId);
+  const kidsBtn = $("menuChildren");
+  const parentsBtn = $("menuParents");
+  kidsBtn.textContent = labels.children;
+  kidsBtn.disabled = labels.childrenDisabled;
+  parentsBtn.textContent = labels.parents;
+  parentsBtn.disabled = labels.parentsDisabled;
+  const menu = $("nodeMenu");
+  menu.hidden = false;
+  const rect = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(x, innerWidth - rect.width - 8)}px`;
+  menu.style.top = `${Math.min(y, innerHeight - rect.height - 8)}px`;
+}
+
+document.addEventListener("click", (e) => {
+  if (!$("nodeMenu").hidden && !$("nodeMenu").contains(e.target)) {
+    $("nodeMenu").hidden = true;
+  }
+});
+$("menuChildren").addEventListener("click", () =>
+  applyInteraction({ type: "menu-children" }));
+$("menuParents").addEventListener("click", () =>
+  applyInteraction({ type: "menu-parents" }));
+$("menuDetails").addEventListener("click", () =>
+  applyInteraction({ type: "menu-details" }));
 
 function deselectPerson() {
   applyInteraction({ type: "escape" });

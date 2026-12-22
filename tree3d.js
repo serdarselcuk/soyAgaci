@@ -399,9 +399,11 @@ function colorFor(person) {
   return AVATAR_COLORS[h % AVATAR_COLORS.length];
 }
 
-// onNodeGesture({ type: "click" | "parents" | "empty", personId })
-//   click   = short left/tap press on a node (or empty space -> "empty")
-//   parents = right-click (no drag) or touch long-press on a node
+// onNodeGesture({ type, personId, x, y })
+//   click        = short left/tap press on a node (select/focus)
+//   double-click = second tap on same node within 350ms (open details)
+//   context      = right-click (no drag) or touch long-press (menu)
+//   empty        = short press on empty space
 export async function createTree3D(container, { onNodeGesture } = {}) {
   const THREE = await import("three");
   const { OrbitControls } = await import(
@@ -779,14 +781,16 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
   }
 
   // Gestures vs orbit drag:
-  //   short left/tap press, near-stationary -> "click" (node or empty)
-  //   right-click without drag              -> "parents" (node only);
+  //   short left/tap press, near-stationary -> "click" (select/focus)
+  //   second tap on same node < 350ms       -> "double-click" (details)
+  //   right-click without drag              -> "context" menu (node only);
   //     right-DRAG still pans via OrbitControls
-  //   touch long-press (~500ms, no drag)    -> "parents" (node only)
+  //   touch long-press (~500ms, no drag)    -> "context" menu (node only)
   //   any real drag / pinch                 -> orbit only, no gesture
   const raycaster = new THREE.Raycaster();
   const activePointers = new Set();
   let press = null; // {id,x,y,t,button,pointerType,longTimer,longFired}
+  let lastTap = null; // {personId, t} for double-tap detection
 
   function pick(clientX, clientY) {
     const rect = renderer.domElement.getBoundingClientRect();
@@ -819,7 +823,8 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
         if (personId) {
           press.longFired = true;
           navigator.vibrate?.(15);
-          onNodeGesture?.({ type: "parents", personId });
+          onNodeGesture?.({ type: "context", personId,
+                            x: press.x, y: press.y });
         }
       }, 500);
     }
@@ -845,12 +850,24 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
     if (button === 2) {
       // Right-click: parents toggle on a node; empty space does nothing
       // (right-drag pan must never deselect by accident).
-      if (personId) onNodeGesture?.({ type: "parents", personId });
+      if (personId) onNodeGesture?.({ type: "context", personId,
+                                      x: e.clientX, y: e.clientY });
       return;
     }
     if (button !== 0) return;
-    onNodeGesture?.(personId ? { type: "click", personId }
-                              : { type: "empty", personId: null });
+    if (!personId) {
+      lastTap = null;
+      onNodeGesture?.({ type: "empty", personId: null });
+      return;
+    }
+    const now = performance.now();
+    if (lastTap?.personId === personId && now - lastTap.t < 350) {
+      lastTap = null;
+      onNodeGesture?.({ type: "double-click", personId });
+    } else {
+      lastTap = { personId, t: now };
+      onNodeGesture?.({ type: "click", personId });
+    }
   });
   const endPointer = (e) => {
     activePointers.delete(e.pointerId);

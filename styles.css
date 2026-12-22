@@ -193,3 +193,14 @@ a.button { font: inherit; border: 1px solid var(--line); background: var(--card)
   color: var(--ink); border-radius: 10px; padding: .5rem .9rem;
   text-decoration: none; display: inline-block; }
 a.button:hover { border-color: var(--green-2); }
+
+.node-menu { position: fixed; z-index: 70; min-width: 210px;
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: 12px; box-shadow: 0 14px 36px rgba(30,25,10,.35);
+  padding: .35rem; display: flex; flex-direction: column; }
+.node-menu[hidden] { display: none; }
+.node-menu button { text-align: left; background: none; border: 0;
+  padding: .65rem .8rem; border-radius: 8px; font: inherit; cursor: pointer;
+  color: inherit; }
+.node-menu button:hover:not(:disabled) { background: rgba(217,164,65,.16); }
+.node-menu button:disabled { opacity: .45; cursor: default; }

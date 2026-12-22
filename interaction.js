@@ -1,10 +1,12 @@
 // Pure interaction state logic for the 3D tree node gestures.
 //
 // Gesture map:
-//   click/tap an unselected node -> select it + open Details
-//   click/tap the selected node  -> toggle its children
-//   right-click / long-press     -> select it + toggle its parents
-//   click empty space / Esc      -> deselect + close Details
+//   click/tap a node             -> select + focus it (no Details panel,
+//                                   so the tree stays visible on mobile)
+//   double-click / double-tap    -> select + open Details
+//   right-click / long-press     -> select + open context menu
+//                                   (children / parents / details options)
+//   click empty space / Esc      -> deselect + close Details + menu
 //   ArrowDown / ArrowUp          -> toggle selected node's children/parents
 //
 // The reducer returns the next state plus a list of action strings for
@@ -18,7 +20,8 @@ export const initialInteractionState = Object.freeze({
 
 // state: { selectedId, detailsOpen }
 // event: { type, personId?, hasChildren?, hasParents? }
-//   type: "click" | "parents" | "empty" | "escape" |
+//   type: "click" | "double-click" | "context" | "menu-children" |
+//         "menu-parents" | "menu-details" | "empty" | "escape" |
 //         "key-children" | "key-parents" | "select" | "center"
 // returns { state, actions }
 export function nodeInteraction(state, event) {
@@ -30,45 +33,63 @@ export function nodeInteraction(state, event) {
     case "click": {
       if (!event.personId) {
         return done({ selectedId: null, detailsOpen: false },
-                    ["deselect", "close-details"]);
+                    ["deselect", "close-details", "close-menu"]);
       }
-      if (event.personId !== selectedId) {
-        return done({ selectedId: event.personId, detailsOpen: true },
-                    ["select", "open-details", "focus-gentle"]);
-      }
-      // Already selected: toggle children, keep Details open.
-      if (!event.hasChildren) {
-        return done({ selectedId, detailsOpen: true },
-                    ["open-details", "hint-no-children"]);
-      }
-      return done({ selectedId, detailsOpen: true },
-                  ["toggle-children", "open-details"]);
+      // Single click only selects/focuses. Details stay as they are for
+      // the same person, and close when moving to a different person so
+      // the panel never blocks the tree on mobile.
+      const keepDetails = event.personId === selectedId && detailsOpen;
+      return done({ selectedId: event.personId, detailsOpen: keepDetails },
+                  keepDetails ? ["select", "focus-gentle", "close-menu"]
+                              : ["select", "focus-gentle", "close-details",
+                                 "close-menu"]);
     }
 
-    case "parents": { // right-click / long-press / details button
-      const personId = event.personId ?? selectedId;
-      if (!personId) return done({ selectedId, detailsOpen }, []);
-      const actions = [];
-      if (personId !== selectedId) actions.push("select", "focus-gentle");
-      actions.push(event.hasParents ? "toggle-parents" : "hint-no-parents",
-                   "open-details");
-      return done({ selectedId: personId, detailsOpen: true }, actions);
+    case "double-click": {
+      if (!event.personId) return done({ selectedId, detailsOpen }, []);
+      return done({ selectedId: event.personId, detailsOpen: true },
+                  ["select", "open-details", "focus-gentle", "close-menu"]);
+    }
+
+    case "context": { // right-click / long-press: options menu
+      if (!event.personId) return done({ selectedId, detailsOpen }, []);
+      const keepDetails = event.personId === selectedId && detailsOpen;
+      return done({ selectedId: event.personId, detailsOpen: keepDetails },
+                  ["select", "focus-gentle", "open-menu"]);
+    }
+
+    case "menu-children": {
+      if (!selectedId) return done({ selectedId, detailsOpen }, []);
+      return done({ selectedId, detailsOpen },
+                  event.hasChildren ? ["toggle-children", "close-menu"]
+                                    : ["hint-no-children", "close-menu"]);
+    }
+
+    case "menu-parents": {
+      if (!selectedId) return done({ selectedId, detailsOpen }, []);
+      return done({ selectedId, detailsOpen },
+                  event.hasParents ? ["toggle-parents", "close-menu"]
+                                   : ["hint-no-parents", "close-menu"]);
+    }
+
+    case "menu-details": {
+      if (!selectedId) return done({ selectedId, detailsOpen }, []);
+      return done({ selectedId, detailsOpen: true },
+                  ["open-details", "close-menu"]);
     }
 
     case "key-children": {
       if (!selectedId) return done({ selectedId, detailsOpen }, []);
-      return done({ selectedId, detailsOpen: true },
-                  event.hasChildren
-                    ? ["toggle-children", "open-details"]
-                    : ["open-details", "hint-no-children"]);
+      return done({ selectedId, detailsOpen },
+                  event.hasChildren ? ["toggle-children"]
+                                    : ["hint-no-children"]);
     }
 
     case "key-parents": {
       if (!selectedId) return done({ selectedId, detailsOpen }, []);
-      return done({ selectedId, detailsOpen: true },
-                  event.hasParents
-                    ? ["toggle-parents", "open-details"]
-                    : ["open-details", "hint-no-parents"]);
+      return done({ selectedId, detailsOpen },
+                  event.hasParents ? ["toggle-parents"]
+                                   : ["hint-no-parents"]);
     }
 
     case "select": { // search / relative click / people list
@@ -90,7 +111,7 @@ export function nodeInteraction(state, event) {
         return done({ selectedId: null, detailsOpen: false }, []);
       }
       return done({ selectedId: null, detailsOpen: false },
-                  ["deselect", "close-details"]);
+                  ["deselect", "close-details", "close-menu"]);
     }
 
     default:

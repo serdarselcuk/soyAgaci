@@ -6,65 +6,66 @@ import { nodeInteraction, initialInteractionState }
 const S = (selectedId = null, detailsOpen = false) =>
   ({ selectedId, detailsOpen });
 
-test("click unselected node selects it and opens details", () => {
+test("single click selects/focuses without opening details", () => {
   const r = nodeInteraction(S(), { type: "click", personId: "a",
                                    hasChildren: true });
-  assert.deepEqual(r.state, S("a", true));
-  assert.deepEqual(r.actions, ["select", "open-details", "focus-gentle"]);
+  assert.deepEqual(r.state, S("a", false));
+  assert.ok(r.actions.includes("select"));
+  assert.ok(!r.actions.includes("open-details"));
 });
 
-test("click a different node reselects instead of toggling", () => {
+test("click a different node reselects and closes details", () => {
   const r = nodeInteraction(S("a", true),
                             { type: "click", personId: "b",
                               hasChildren: true });
-  assert.deepEqual(r.state, S("b", true));
-  assert.ok(r.actions.includes("select"));
+  assert.deepEqual(r.state, S("b", false));
+  assert.ok(r.actions.includes("close-details"));
   assert.ok(!r.actions.includes("toggle-children"));
 });
 
-test("click selected node toggles children, keeps details open", () => {
-  const r = nodeInteraction(S("a", true),
-                            { type: "click", personId: "a",
-                              hasChildren: true });
-  assert.deepEqual(r.state, S("a", true));
-  assert.deepEqual(r.actions, ["toggle-children", "open-details"]);
+test("click selected node keeps details as-is, no toggle", () => {
+  const open = nodeInteraction(S("a", true),
+                               { type: "click", personId: "a" });
+  assert.deepEqual(open.state, S("a", true));
+  assert.ok(!open.actions.includes("toggle-children"));
+  const closed = nodeInteraction(S("a", false),
+                                 { type: "click", personId: "a" });
+  assert.deepEqual(closed.state, S("a", false));
 });
 
-test("click selected childless node hints and does not deselect", () => {
-  const r = nodeInteraction(S("a", true),
-                            { type: "click", personId: "a",
-                              hasChildren: false });
+test("double-click opens details", () => {
+  const r = nodeInteraction(S("a", false),
+                            { type: "double-click", personId: "a" });
   assert.deepEqual(r.state, S("a", true));
-  assert.deepEqual(r.actions, ["open-details", "hint-no-children"]);
+  assert.ok(r.actions.includes("open-details"));
 });
 
-test("right-click/long-press selects and toggles parents", () => {
-  const r = nodeInteraction(S(), { type: "parents", personId: "a",
-                                   hasParents: true });
-  assert.deepEqual(r.state, S("a", true));
-  assert.deepEqual(r.actions,
-                   ["select", "focus-gentle", "toggle-parents",
-                    "open-details"]);
-  const again = nodeInteraction(r.state, { type: "parents",
-                                           personId: "a",
-                                           hasParents: true });
-  assert.deepEqual(again.actions, ["toggle-parents", "open-details"]);
+test("right-click/long-press opens context menu, not details", () => {
+  const r = nodeInteraction(S(), { type: "context", personId: "a" });
+  assert.deepEqual(r.state, S("a", false));
+  assert.ok(r.actions.includes("open-menu"));
+  assert.ok(!r.actions.includes("open-details"));
 });
 
-test("parents gesture with no parents hints, still selects", () => {
-  const r = nodeInteraction(S("b", true), { type: "parents",
-                                            personId: "a",
-                                            hasParents: false });
-  assert.deepEqual(r.state, S("a", true));
-  assert.ok(r.actions.includes("hint-no-parents"));
-  assert.ok(!r.actions.includes("toggle-parents"));
+test("menu options toggle children/parents or open details", () => {
+  assert.deepEqual(
+    nodeInteraction(S("a", false),
+                    { type: "menu-children", hasChildren: true }).actions,
+    ["toggle-children", "close-menu"]);
+  assert.deepEqual(
+    nodeInteraction(S("a", false),
+                    { type: "menu-parents", hasParents: false }).actions,
+    ["hint-no-parents", "close-menu"]);
+  const details = nodeInteraction(S("a", false), { type: "menu-details" });
+  assert.deepEqual(details.state, S("a", true));
+  assert.ok(details.actions.includes("open-details"));
 });
 
 test("empty click and Esc deselect and close details", () => {
   for (const type of ["empty", "escape"]) {
     const r = nodeInteraction(S("a", true), { type });
     assert.deepEqual(r.state, S(null, false));
-    assert.deepEqual(r.actions, ["deselect", "close-details"]);
+    assert.deepEqual(r.actions, ["deselect", "close-details", "close-menu"]);
   }
   // Already clear: no-op.
   assert.deepEqual(nodeInteraction(S(), { type: "empty" }).actions, []);
@@ -77,11 +78,11 @@ test("arrow keys toggle selected node's children/parents", () => {
   assert.deepEqual(
     nodeInteraction(S("a", true),
                     { type: "key-children", hasChildren: true }).actions,
-    ["toggle-children", "open-details"]);
+    ["toggle-children"]);
   assert.deepEqual(
     nodeInteraction(S("a", true),
                     { type: "key-parents", hasParents: false }).actions,
-    ["open-details", "hint-no-parents"]);
+    ["hint-no-parents"]);
   // No selection: keys do nothing.
   assert.deepEqual(
     nodeInteraction(S(), { type: "key-children", hasChildren: true }).actions,
