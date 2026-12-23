@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title data-i18n="app.title">Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261222m" />
+  <link rel="stylesheet" href="styles.css?v=20261222n" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -361,6 +361,7 @@
       <h3 data-i18n="newPerson.title">Add a new person</h3>
       <p class="muted" id="newPersonSummary"></p>
       <p class="conflict-note" id="newPersonDuplicate" hidden></p>
+      <p class="message error" id="newPersonMessage" role="status"></p>
       <label><span data-i18n="details.firstName">First name</span>
         <input id="npFirst" required autocomplete="off" /></label>
       <label><span data-i18n="details.lastName">Last name</span>
@@ -390,7 +391,7 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261222m"></script>
+  <script src="config.js?v=20261222n"></script>
   <script>
     // Last-resort boot watchdog: if the module app hasn't rendered a
     // view within 8s (CDN/module failure, hung network), replace the
@@ -411,6 +412,6 @@
       el.appendChild(btn);
     }, 8000);
   </script>
-  <script type="module" src="app.js?v=20261222m"></script>
+  <script type="module" src="app.js?v=20261222n"></script>
 </body>
 </html>

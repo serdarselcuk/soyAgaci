@@ -4,24 +4,24 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222m";
-import { classifyIdentifier } from "./identifier.js?v=20261222m";
+  from "./importer.js?v=20261222n";
+import { classifyIdentifier } from "./identifier.js?v=20261222n";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222m";
-import { nodeInteraction } from "./interaction.js?v=20261222m";
+  from "./tree3d.js?v=20261222n";
+import { nodeInteraction } from "./interaction.js?v=20261222n";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222m";
+  from "./editing.js?v=20261222n";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222m";
+  from "./i18n.js?v=20261222n";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, normalizeInviteOutcome, hasUsableInviteOutcome,
          effectiveInviteStatus, invitePreviewState, inviteErrorKey }
-  from "./invitations.js?v=20261222m";
+  from "./invitations.js?v=20261222n";
 import { splitFullName, searchPersons, exactNameMatches, foldName }
-  from "./relpicker.js?v=20261222m";
+  from "./relpicker.js?v=20261222n";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -1158,7 +1158,10 @@ function openPersonDetails(personId) {
   if (!editable) return;
 
   const guard = (fn) => async (e) => {
-    try { await fn(e); } catch (err) { appSay(err.message, true); }
+    try { await fn(e); } catch (err) {
+      appSay(err.message, true);
+      treeToast(err.message); // appMessage sits behind this panel
+    }
   };
 
   $("inviteForm")?.addEventListener("submit", guard(async (e) => {
@@ -1276,6 +1279,7 @@ function openPersonDetails(personId) {
   const afterLink = async (kind, result) => {
     if (result === "applied") {
       appSay(t("details.linkAdded"));
+      treeToast(t("details.linkAdded"));
       if (kind === "child") state.expanded.add(personId);
       if (kind === "parent") state.expandedParents.add(personId);
     }
@@ -1298,12 +1302,19 @@ function openPersonDetails(personId) {
   // Unified relation picker: one search box per section. The first
   // entry is always "add new" (name pre-filled from what was typed,
   // last word as surname); existing matches follow, click to link.
-  const linkExisting = guard(async (kind, related) => {
-    checkLink(kind, related);
-    const result = await submitRelationshipChange(
-      `add_${kind}`, person, related);
-    await afterLink(kind, result);
-  });
+  // Not guard()-wrapped: guard forwards only the event argument,
+  // which would drop `related` and fail the link silently.
+  const linkExisting = async (kind, related) => {
+    try {
+      checkLink(kind, related);
+      const result = await submitRelationshipChange(
+        `add_${kind}`, person, related);
+      await afterLink(kind, result);
+    } catch (err) {
+      appSay(err.message, true);
+      treeToast(err.message);
+    }
+  };
 
   const openNewPerson = (kind, typed) => {
     const { firstName, lastName } = splitFullName(typed);
@@ -1317,6 +1328,7 @@ function openPersonDetails(personId) {
         : kind === "parent" ? "newPerson.asParent" : "newPerson.asSpouse",
       { name: fullName(person) });
     newPersonExcludeId = personId;
+    $("newPersonMessage").textContent = "";
     updateNewPersonDuplicate();
     newPersonSubmit = async (details) => {
       const related = await createPersonInline(
@@ -1325,6 +1337,8 @@ function openPersonDetails(personId) {
         `add_${kind}`, person, related);
       if (result === "requested") {
         appSay(t("details.createdLinkWaits",
+          { name: fullName(related) }));
+        treeToast(t("details.createdLinkWaits",
           { name: fullName(related) }));
       }
       await afterLink(kind, result);
@@ -1629,6 +1643,8 @@ async function submitRelationshipChange(changeType, subject, related) {
     payload: { related_person_id: other.id }, related: other,
   });
   appSay(t("change.involvesSent",
+    { approver: approverLabel(plan.approverId) }));
+  treeToast(t("change.involvesSent",
     { approver: approverLabel(plan.approverId) }));
   return "requested";
 }
@@ -3328,7 +3344,10 @@ function wire() {
   $("newPersonForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const firstName = $("npFirst").value.trim();
-    if (!firstName) return appSay(t("details.giveFirstName"), true);
+    if (!firstName) {
+      $("newPersonMessage").textContent = t("details.giveFirstName");
+      return appSay(t("details.giveFirstName"), true);
+    }
     if (!newPersonSubmit) return $("newPersonDialog").close();
     const submit = newPersonSubmit;
     newPersonSubmit = null;
@@ -3344,6 +3363,7 @@ function wire() {
       $("newPersonDialog").close();
     } catch (err) {
       appSay(err.message, true);
+      $("newPersonMessage").textContent = err.message;
       newPersonSubmit = submit; // let them fix and retry
     } finally {
       $("newPersonSubmit").disabled = false;
