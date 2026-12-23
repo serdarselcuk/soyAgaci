@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title data-i18n="app.title">Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261222n" />
+  <link rel="stylesheet" href="styles.css?v=20261222o" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -83,8 +83,10 @@
                     aria-label="Show password">👁</button>
           </span>
         </label>
-        <button class="primary" type="submit" id="authSubmit">Log in</button>
-        <button id="forgotPassword" type="button" data-i18n="auth.forgot">Forgot password?</button>
+        <div class="auth-actions">
+          <button class="primary" type="submit" id="authSubmit">Log in</button>
+          <button id="forgotPassword" type="button" data-i18n="auth.forgot">Forgot password?</button>
+        </div>
         <p id="authMessage" class="message" role="status"></p>
       </form>
 
@@ -391,7 +393,7 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261222n"></script>
+  <script src="config.js?v=20261222o"></script>
   <script>
     // Last-resort boot watchdog: if the module app hasn't rendered a
     // view within 8s (CDN/module failure, hung network), replace the
@@ -412,6 +414,6 @@
       el.appendChild(btn);
     }, 8000);
   </script>
-  <script type="module" src="app.js?v=20261222n"></script>
+  <script type="module" src="app.js?v=20261222o"></script>
 </body>
 </html>

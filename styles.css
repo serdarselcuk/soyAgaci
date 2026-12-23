@@ -63,6 +63,13 @@ label.check input { width: auto; margin-top: .3rem; }
   transform: translateY(-50%); background: none; border: none;
   cursor: pointer; font-size: 1.05rem; padding: .3rem; line-height: 1; }
 .auth-card .primary { width: 100%; margin-top: .6rem; }
+/* Log in + Forgot password: side by side when the card is wide
+   enough, stacked with a gap when it isn't. In signup mode the
+   forgot button is hidden and the submit takes the full row. */
+.auth-actions { display: flex; flex-wrap: wrap; gap: .6rem;
+  margin-top: .6rem; }
+.auth-actions .primary { flex: 1 1 10rem; width: auto; margin-top: 0; }
+.auth-actions #forgotPassword { flex: 1 1 10rem; }
 
 /* Segmented mode switch — deliberately not button-like, so the only
    primary action on the card is the submit button below. */

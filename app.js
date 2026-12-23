@@ -4,24 +4,24 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222n";
-import { classifyIdentifier } from "./identifier.js?v=20261222n";
+  from "./importer.js?v=20261222o";
+import { classifyIdentifier } from "./identifier.js?v=20261222o";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222n";
-import { nodeInteraction } from "./interaction.js?v=20261222n";
+  from "./tree3d.js?v=20261222o";
+import { nodeInteraction } from "./interaction.js?v=20261222o";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222n";
+  from "./editing.js?v=20261222o";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222n";
+  from "./i18n.js?v=20261222o";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, normalizeInviteOutcome, hasUsableInviteOutcome,
          effectiveInviteStatus, invitePreviewState, inviteErrorKey }
-  from "./invitations.js?v=20261222n";
+  from "./invitations.js?v=20261222o";
 import { splitFullName, searchPersons, exactNameMatches, foldName }
-  from "./relpicker.js?v=20261222n";
+  from "./relpicker.js?v=20261222o";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
