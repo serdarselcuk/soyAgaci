@@ -4,24 +4,24 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222l";
-import { classifyIdentifier } from "./identifier.js?v=20261222l";
+  from "./importer.js?v=20261222m";
+import { classifyIdentifier } from "./identifier.js?v=20261222m";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222l";
-import { nodeInteraction } from "./interaction.js?v=20261222l";
+  from "./tree3d.js?v=20261222m";
+import { nodeInteraction } from "./interaction.js?v=20261222m";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222l";
+  from "./editing.js?v=20261222m";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222l";
+  from "./i18n.js?v=20261222m";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
-         mailtoLink, normalizeInviteOutcome, effectiveInviteStatus,
-         invitePreviewState, inviteErrorKey }
-  from "./invitations.js?v=20261222l";
+         mailtoLink, normalizeInviteOutcome, hasUsableInviteOutcome,
+         effectiveInviteStatus, invitePreviewState, inviteErrorKey }
+  from "./invitations.js?v=20261222m";
 import { splitFullName, searchPersons, exactNameMatches, foldName }
-  from "./relpicker.js?v=20261222l";
+  from "./relpicker.js?v=20261222m";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -1766,7 +1766,16 @@ async function sendInvitation(person, rawEmail) {
       if (res.status !== 404) {
         const body = await res.json().catch(() => null);
         if (!res.ok) throw new Error(body?.error || t("invite.invalidEmail"));
-        outcome = body;
+        // A 200 alone proves nothing: a function left as Supabase's
+        // default template answers {"message":"Hello undefined!"}
+        // and creates no invitation. Only a response carrying an
+        // accept link or a sent-email confirmation counts; anything
+        // else falls through to the RPC below, which creates the
+        // invitation directly and gives us a copyable link.
+        if (hasUsableInviteOutcome(body, email,
+            window.location.origin + window.location.pathname)) {
+          outcome = body;
+        }
       }
     } catch (e) {
       // A validation/owner error from the function is final; only a

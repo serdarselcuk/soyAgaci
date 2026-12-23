@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   validateEmail, buildAcceptUrl, parseInviteToken, mailtoLink,
-  normalizeInviteOutcome, effectiveInviteStatus, invitePreviewState,
-  inviteErrorKey,
+  normalizeInviteOutcome, hasUsableInviteOutcome,
+  effectiveInviteStatus, invitePreviewState, inviteErrorKey,
 } from "../invitations.js";
 
 test("validateEmail normalises and rejects junk", () => {
@@ -158,4 +158,22 @@ test("normalizeInviteOutcome rebuilds the link from a bare token", () => {
     "https://serdarselcuk.github.io/soyAgaci/");
   assert.equal(outcome.accept_url,
     "https://serdarselcuk.github.io/soyAgaci/?invite=abc123");
+});
+
+test("hasUsableInviteOutcome rejects the Supabase template response", () => {
+  // What an undeployed/default-template invite function returns:
+  // HTTP 200, but no invitation was created and no email sent.
+  assert.equal(hasUsableInviteOutcome(
+    { message: "Hello undefined!" }, "funda@example.com",
+    "https://serdarselcuk.github.io/soyAgaci/"), false);
+  assert.equal(hasUsableInviteOutcome(null, "a@b.com"), false);
+  assert.equal(hasUsableInviteOutcome({}, "a@b.com"), false);
+  assert.equal(hasUsableInviteOutcome(
+    { accept_url: "https://x/?invite=t", email_sent: false },
+    "a@b.com"), true);
+  assert.equal(hasUsableInviteOutcome(
+    { email_sent: true, email: "a@b.com" }, "a@b.com"), true);
+  assert.equal(hasUsableInviteOutcome(
+    { token: "abc123" }, "a@b.com",
+    "https://serdarselcuk.github.io/soyAgaci/"), true);
 });

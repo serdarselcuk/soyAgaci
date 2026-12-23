@@ -70,6 +70,18 @@ export function normalizeInviteOutcome(raw, fallbackEmail = "", baseUrl = "") {
   };
 }
 
+// Is this Edge Function response a real invitation outcome? A 200 is
+// not enough: an undeployed function left as Supabase's default
+// template answers 200 {"message":"Hello undefined!"} and creates
+// nothing. Only trust a response that carries an accept link (or a
+// token we can build one from) or confirms the email was sent;
+// anything else must fall through to the create_invitation RPC.
+export function hasUsableInviteOutcome(raw, fallbackEmail = "",
+                                       baseUrl = "") {
+  const outcome = normalizeInviteOutcome(raw, fallbackEmail, baseUrl);
+  return Boolean(outcome.accept_url || outcome.email_sent);
+}
+
 // Effective status: a pending invitation past its expiry is expired,
 // even though the row still says pending (expiry is lazy in the DB).
 export function effectiveInviteStatus(invite, now = Date.now()) {
