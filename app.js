@@ -4,22 +4,24 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222k";
-import { classifyIdentifier } from "./identifier.js?v=20261222k";
+  from "./importer.js?v=20261222l";
+import { classifyIdentifier } from "./identifier.js?v=20261222l";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222k";
-import { nodeInteraction } from "./interaction.js?v=20261222k";
+  from "./tree3d.js?v=20261222l";
+import { nodeInteraction } from "./interaction.js?v=20261222l";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222k";
+  from "./editing.js?v=20261222l";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222k";
+  from "./i18n.js?v=20261222l";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, normalizeInviteOutcome, effectiveInviteStatus,
          invitePreviewState, inviteErrorKey }
-  from "./invitations.js?v=20261222k";
+  from "./invitations.js?v=20261222l";
+import { splitFullName, searchPersons, exactNameMatches, foldName }
+  from "./relpicker.js?v=20261222l";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -42,6 +44,23 @@ const genderLabel = (g) =>
     ? t(`gender.${g}`) : g;
 
 let supabase = null;
+// Set by the relation picker when it opens the add-new-person dialog:
+// creates the person and links them to the details-panel subject.
+let newPersonSubmit = null;
+let newPersonExcludeId = null;
+
+function updateNewPersonDuplicate() {
+  const first = $("npFirst").value.trim();
+  const last = $("npLast").value.trim();
+  const dupes = exactNameMatches(state.persons, first, last,
+                                 { excludeId: newPersonExcludeId });
+  const box = $("newPersonDuplicate");
+  box.hidden = !dupes.length;
+  if (dupes.length) {
+    box.textContent = t("newPerson.duplicate",
+                        { name: `${first} ${last}`.trim() });
+  }
+}
 const state = {
   user: null, profile: null, trees: [], currentTree: null,
   persons: [], parentChild: [], partnerships: [],
@@ -997,20 +1016,12 @@ function openPersonDetails(personId) {
         </div>`;
       }).join("") : `<p class="muted small">${esc(t("details.noneInTree"))}</p>`}
       ${editable ? `
-        <div class="rel-add">
-          <input id="relSearch-${kind}" list="relList-${kind}"
-                 placeholder="${esc(t("details.searchExisting"))}" autocomplete="off" />
-          <datalist id="relList-${kind}">${state.persons
-            .filter((p) => p.id !== personId)
-            .map((p) => `<option value="${esc(personOptionLabel(p))}"></option>`)
-            .join("")}</datalist>
-          <button type="button" class="small" data-rel-add="${kind}">${esc(t("details.add"))}</button>
-        </div>
-        <div class="rel-new">
-          <input id="relNewFirst-${kind}" placeholder="${esc(t("details.newFirstName"))}" />
-          <input id="relNewLast-${kind}" placeholder="${esc(t("details.lastName"))}" />
-          <button type="button" class="small" data-rel-create="${kind}">
-            ${esc(t("details.createLink"))}</button>
+        <div class="rel-picker">
+          <input id="relSearch-${kind}" data-rel-picker="${kind}"
+                 placeholder="${esc(t("details.searchOrAdd"))}"
+                 autocomplete="off" role="combobox" aria-expanded="false"
+                 aria-controls="relMenu-${kind}" />
+          <div id="relMenu-${kind}" class="rel-menu" role="listbox" hidden></div>
         </div>` : ""}
     </div>`;
 
@@ -1284,26 +1295,32 @@ function openPersonDetails(personId) {
       await refreshAndReopen(personId);
     })));
 
-  document.querySelectorAll("[data-rel-add]").forEach((b) =>
-    b.addEventListener("click", guard(async () => {
-      const kind = b.dataset.relAdd;
-      const related = findPersonByLabel($(`relSearch-${kind}`).value);
-      if (!related) {
-        return appSay(t("details.pickFromSearch"), true);
-      }
-      checkLink(kind, related);
-      const result = await submitRelationshipChange(
-        `add_${kind}`, person, related);
-      await afterLink(kind, result);
-    })));
+  // Unified relation picker: one search box per section. The first
+  // entry is always "add new" (name pre-filled from what was typed,
+  // last word as surname); existing matches follow, click to link.
+  const linkExisting = guard(async (kind, related) => {
+    checkLink(kind, related);
+    const result = await submitRelationshipChange(
+      `add_${kind}`, person, related);
+    await afterLink(kind, result);
+  });
 
-  document.querySelectorAll("[data-rel-create]").forEach((b) =>
-    b.addEventListener("click", guard(async () => {
-      const kind = b.dataset.relCreate;
-      const first = $(`relNewFirst-${kind}`).value.trim();
-      const last = $(`relNewLast-${kind}`).value.trim();
-      if (!first) return appSay(t("details.giveFirstName"), true);
-      const related = await createPersonInline(first, last);
+  const openNewPerson = (kind, typed) => {
+    const { firstName, lastName } = splitFullName(typed);
+    $("npFirst").value = firstName;
+    $("npLast").value = lastName;
+    $("npGender").value = "";
+    $("npBirth").value = "";
+    $("npLiving").checked = true;
+    $("newPersonSummary").textContent = t(
+      kind === "child" ? "newPerson.asChild"
+        : kind === "parent" ? "newPerson.asParent" : "newPerson.asSpouse",
+      { name: fullName(person) });
+    newPersonExcludeId = personId;
+    updateNewPersonDuplicate();
+    newPersonSubmit = async (details) => {
+      const related = await createPersonInline(
+        details.firstName, details.lastName, details);
       const result = await submitRelationshipChange(
         `add_${kind}`, person, related);
       if (result === "requested") {
@@ -1311,7 +1328,87 @@ function openPersonDetails(personId) {
           { name: fullName(related) }));
       }
       await afterLink(kind, result);
-    })));
+    };
+    $("newPersonDialog").showModal();
+    $("npFirst").focus();
+    $("npFirst").select();
+  };
+
+  document.querySelectorAll("[data-rel-picker]").forEach((input) => {
+    const kind = input.dataset.relPicker;
+    const menu = $(`relMenu-${kind}`);
+    let items = [];      // [{type:"new"} | {type:"person", person}]
+    let active = 0;
+    let userMoved = false;
+
+    const close = () => {
+      menu.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+    };
+    const choose = (item) => {
+      if (!item) return;
+      close();
+      if (item.type === "new") openNewPerson(kind, input.value);
+      else linkExisting(kind, item.person);
+    };
+    const render = () => {
+      const typed = input.value.trim();
+      const matches = searchPersons(state.persons, typed,
+                                    { excludeId: personId });
+      items = [{ type: "new" },
+               ...matches.map((p) => ({ type: "person", person: p }))];
+      if (!userMoved) {
+        // Enter should link an exact existing match, not duplicate it;
+        // otherwise the pinned "add new" entry is the default.
+        const exact = matches.findIndex(
+          (p) => foldName(fullName(p)) === foldName(typed));
+        active = exact >= 0 ? exact + 1 : 0;
+      }
+      active = Math.min(active, items.length - 1);
+      menu.innerHTML = items.map((item, i) => item.type === "new"
+        ? `<button type="button" role="option" data-rel-item="${i}"
+             class="rel-item rel-item-new${i === active ? " active" : ""}">
+             <span class="rel-plus" aria-hidden="true">＋</span>
+             <span>${esc(typed
+               ? t("details.addNewNamed", { name: typed })
+               : t("details.addNewPerson"))}</span></button>`
+        : `<button type="button" role="option" data-rel-item="${i}"
+             class="rel-item${i === active ? " active" : ""}">
+             ${avatarHtml(item.person, "avatar avatar-small")}
+             <span>${esc(personOptionLabel(item.person))}</span></button>`
+      ).join("") + (typed && !matches.length
+        ? `<p class="rel-nomatch">${esc(t("details.noMatchNew"))}</p>` : "");
+      menu.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+      menu.querySelectorAll("[data-rel-item]").forEach((b) =>
+        // mousedown, not click: fires before the input's blur closes us
+        b.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          choose(items[Number(b.dataset.relItem)]);
+        }));
+    };
+
+    input.addEventListener("focus", () => { userMoved = false; render(); });
+    input.addEventListener("input", () => { userMoved = false; render(); });
+    input.addEventListener("blur", close);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (menu.hidden) { render(); return; }
+        userMoved = true;
+        active = (active + (e.key === "ArrowDown" ? 1 : -1) +
+                  items.length) % items.length;
+        render();
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        if (menu.hidden) render();
+        else choose(items[active]);
+      } else if (e.key === "Escape" && !menu.hidden) {
+        e.stopPropagation(); // don't also deselect / close details
+        close();
+      }
+    });
+  });
 }
 
 
@@ -1536,15 +1633,16 @@ async function submitRelationshipChange(changeType, subject, related) {
   return "requested";
 }
 
-async function createPersonInline(firstName, lastName) {
+async function createPersonInline(firstName, lastName, extra = {}) {
   const treeId = state.currentTree.id;
   if (!isLive) {
     const person = { id: crypto.randomUUID(), tree_id: treeId,
       first_name: firstName, last_name: lastName, maiden_name: "",
-      birth_date: null, birth_place: "", death_date: null, death_place: "",
-      is_living: true, phone: "", email: "", generation: null,
-      gender: null, notes: "", photo_path: null, photo_data: null,
-      linked_user_id: null };
+      birth_date: extra.birthDate || null, birth_place: "",
+      death_date: null, death_place: "",
+      is_living: extra.isLiving !== false, phone: "", email: "",
+      generation: null, gender: extra.gender || null, notes: "",
+      photo_path: null, photo_data: null, linked_user_id: null };
     demo.persons.push(person);
     demoSave(demo);
     return person;
@@ -1552,6 +1650,9 @@ async function createPersonInline(firstName, lastName) {
   const { data, error } = await supabase.from("persons").insert({
     tree_id: treeId, created_by: state.user.id,
     first_name: firstName, last_name: lastName,
+    gender: extra.gender || null,
+    birth_date: extra.birthDate || null,
+    is_living: extra.isLiving !== false,
   }).select("*").single();
   if (error) throw error;
   return data;
@@ -3210,6 +3311,35 @@ function wire() {
 
   $("acceptTree").addEventListener("change", fillAcceptPersonas);
   $("acceptCancel").addEventListener("click", () => $("acceptDialog").close());
+
+  $("newPersonCancel").addEventListener("click",
+    () => $("newPersonDialog").close());
+  $("npFirst").addEventListener("input", updateNewPersonDuplicate);
+  $("npLast").addEventListener("input", updateNewPersonDuplicate);
+  $("newPersonForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const firstName = $("npFirst").value.trim();
+    if (!firstName) return appSay(t("details.giveFirstName"), true);
+    if (!newPersonSubmit) return $("newPersonDialog").close();
+    const submit = newPersonSubmit;
+    newPersonSubmit = null;
+    $("newPersonSubmit").disabled = true;
+    try {
+      await submit({
+        firstName,
+        lastName: $("npLast").value.trim(),
+        gender: $("npGender").value || null,
+        birthDate: $("npBirth").value || null,
+        isLiving: $("npLiving").checked,
+      });
+      $("newPersonDialog").close();
+    } catch (err) {
+      appSay(err.message, true);
+      newPersonSubmit = submit; // let them fix and retry
+    } finally {
+      $("newPersonSubmit").disabled = false;
+    }
+  });
   $("acceptForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {

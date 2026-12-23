@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title data-i18n="app.title">Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261222k" />
+  <link rel="stylesheet" href="styles.css?v=20261222l" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -354,7 +354,43 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261222k"></script>
+  <!-- Add-new-person dialog: opened from the relation picker, name
+       pre-filled from what was typed (last word = surname) -->
+  <dialog id="newPersonDialog">
+    <form id="newPersonForm" method="dialog">
+      <h3 data-i18n="newPerson.title">Add a new person</h3>
+      <p class="muted" id="newPersonSummary"></p>
+      <p class="conflict-note" id="newPersonDuplicate" hidden></p>
+      <label><span data-i18n="details.firstName">First name</span>
+        <input id="npFirst" required autocomplete="off" /></label>
+      <label><span data-i18n="details.lastName">Last name</span>
+        <input id="npLast" autocomplete="off" /></label>
+      <div class="grid two tight">
+        <label><span data-i18n="details.gender">Gender</span>
+          <select id="npGender">
+            <option value="">—</option>
+            <option value="female" data-i18n="gender.female">Female</option>
+            <option value="male" data-i18n="gender.male">Male</option>
+            <option value="other" data-i18n="gender.other">Other</option>
+            <option value="unknown" data-i18n="gender.unknown">Unknown</option>
+          </select></label>
+        <label><span data-i18n="details.born">Born</span>
+          <input id="npBirth" type="date" /></label>
+      </div>
+      <label class="check">
+        <input type="checkbox" id="npLiving" checked />
+        <span data-i18n="details.living">Living</span>
+      </label>
+      <div class="row end">
+        <button type="button" id="newPersonCancel"
+                data-i18n="details.cancel">Cancel</button>
+        <button class="primary" type="submit" id="newPersonSubmit"
+                data-i18n="details.createLink">Create &amp; link</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="config.js?v=20261222l"></script>
   <script>
     // Last-resort boot watchdog: if the module app hasn't rendered a
     // view within 8s (CDN/module failure, hung network), replace the
@@ -375,6 +411,6 @@
       el.appendChild(btn);
     }, 8000);
   </script>
-  <script type="module" src="app.js?v=20261222k"></script>
+  <script type="module" src="app.js?v=20261222l"></script>
 </body>
 </html>
