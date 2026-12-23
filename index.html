@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title data-i18n="app.title">Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261222o" />
+  <link rel="stylesheet" href="styles.css?v=20261222p" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -393,7 +393,28 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261222o"></script>
+  <!-- Choose-username step for invited users (auto-generated name) -->
+  <dialog id="chooseUsernameDialog">
+    <form id="chooseUsernameForm" method="dialog">
+      <h3 data-i18n="username.title">Choose your username</h3>
+      <p class="muted" data-i18n="username.intro"></p>
+      <label><span data-i18n="username.displayName">Display name</span>
+        <input id="cuDisplayName" autocomplete="off" /></label>
+      <label><span data-i18n="username.username">Username</span>
+        <input id="cuUsername" autocomplete="off"
+               pattern="[A-Za-z0-9_]{3,30}" />
+        <small class="muted" data-i18n="username.hint"></small></label>
+      <p class="message error" id="cuMessage" role="status"></p>
+      <div class="row end">
+        <button type="button" id="cuSkip"
+                data-i18n="username.skip">Skip for now</button>
+        <button class="primary" type="submit" id="cuSave"
+                data-i18n="username.save">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="config.js?v=20261222p"></script>
   <script>
     // Last-resort boot watchdog: if the module app hasn't rendered a
     // view within 8s (CDN/module failure, hung network), replace the
@@ -414,6 +435,6 @@
       el.appendChild(btn);
     }, 8000);
   </script>
-  <script type="module" src="app.js?v=20261222o"></script>
+  <script type="module" src="app.js?v=20261222p"></script>
 </body>
 </html>

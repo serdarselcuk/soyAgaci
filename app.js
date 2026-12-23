@@ -4,24 +4,25 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222o";
-import { classifyIdentifier } from "./identifier.js?v=20261222o";
+  from "./importer.js?v=20261222p";
+import { classifyIdentifier, isAutoUsername, validateUsername }
+  from "./identifier.js?v=20261222p";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222o";
-import { nodeInteraction } from "./interaction.js?v=20261222o";
+  from "./tree3d.js?v=20261222p";
+import { nodeInteraction } from "./interaction.js?v=20261222p";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222o";
+  from "./editing.js?v=20261222p";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222o";
+  from "./i18n.js?v=20261222p";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, normalizeInviteOutcome, hasUsableInviteOutcome,
          effectiveInviteStatus, invitePreviewState, inviteErrorKey }
-  from "./invitations.js?v=20261222o";
+  from "./invitations.js?v=20261222p";
 import { splitFullName, searchPersons, exactNameMatches, foldName }
-  from "./relpicker.js?v=20261222o";
+  from "./relpicker.js?v=20261222p";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -506,6 +507,28 @@ async function refresh() {
   }
   await Promise.all([loadTreeData(), loadRequestsAndConnections()]);
   renderAll();
+  maybeShowChooseUsername();
+}
+
+// Invited users arrive with an auto-generated username (user_<hex>).
+// Offer the choose-your-username step once per session until they
+// pick one; defer while an invitation acceptance is still on screen.
+let usernamePromptShown = false;
+function maybeShowChooseUsername() {
+  if (!isLive || !state.user || usernamePromptShown) return;
+  if (!isAutoUsername(state.profile?.username)) return;
+  if (state.inviteToken && state.invitePreview?.status === "pending") return;
+  const dialog = $("chooseUsernameDialog");
+  if (!dialog || dialog.open) return;
+  usernamePromptShown = true;
+  const me = mePerson();
+  $("cuDisplayName").value = me ? fullName(me)
+    : (isAutoUsername(state.profile.display_name)
+        ? "" : state.profile.display_name || "");
+  $("cuUsername").value = "";
+  $("cuMessage").textContent = "";
+  dialog.showModal();
+  $("cuUsername").focus();
 }
 
 // ---------------------------------------------------------------------------
@@ -1025,9 +1048,16 @@ function openPersonDetails(personId) {
         </div>` : ""}
     </div>`;
 
+  const pendingInvite = state.invitations.find((i) =>
+    i.person_id === personId && i.tree_id === state.currentTree?.id &&
+    effectiveInviteStatus(i) === "pending");
   const inviteSection = !isOwnCurrentTree() ? "" : `
     <div class="invite-block">
       <h4>${esc(t("invite.title", { name: fullName(person) }))}</h4>
+      ${pendingInvite && !person.linked_user_id
+        ? `<p class="conflict-note">${esc(t("invite.pendingExists",
+            { name: fullName(person), email: pendingInvite.email }))}</p>`
+        : ""}
       ${!isLive
         ? `<p class="muted small">${esc(t("invite.demoNote"))}</p>`
         : person.linked_user_id
@@ -1758,6 +1788,18 @@ async function sendInvitation(person, rawEmail) {
   if (!email) {
     resultBox.innerHTML =
       `<p class="message error">${esc(t("invite.invalidEmail"))}</p>`;
+    return;
+  }
+  // One live invitation per person: sending to a different email
+  // cancels the pending link, so two accounts can't both join as
+  // this person. Make the inviter confirm that replacement.
+  const pending = state.invitations.find((i) =>
+    i.person_id === person.id && i.tree_id === state.currentTree?.id &&
+    effectiveInviteStatus(i) === "pending");
+  if (pending && pending.email.toLowerCase() !== email &&
+      !confirm(t("invite.confirmReplace", {
+        name: fullName(person), oldEmail: pending.email,
+        newEmail: email }))) {
     return;
   }
   const btn = $("inviteSendBtn");
@@ -3367,6 +3409,34 @@ function wire() {
       newPersonSubmit = submit; // let them fix and retry
     } finally {
       $("newPersonSubmit").disabled = false;
+    }
+  });
+  $("cuSkip").addEventListener("click",
+    () => $("chooseUsernameDialog").close());
+  $("chooseUsernameForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const username = validateUsername($("cuUsername").value);
+    if (!username) {
+      $("cuMessage").textContent = t("username.invalid");
+      return;
+    }
+    const displayName = $("cuDisplayName").value.trim() || username;
+    $("cuSave").disabled = true;
+    try {
+      const { data, error } = await supabase.from("profiles")
+        .update({ username, display_name: displayName })
+        .eq("id", state.user.id).select("*").single();
+      if (error) throw error;
+      state.profile = data;
+      $("chooseUsernameDialog").close();
+      treeToast(t("username.saved", { username }));
+      renderAll();
+    } catch (err) {
+      $("cuMessage").textContent =
+        err.code === "23505" || /duplicate|unique/i.test(err.message || "")
+          ? t("username.taken") : err.message;
+    } finally {
+      $("cuSave").disabled = false;
     }
   });
   $("acceptForm").addEventListener("submit", async (e) => {
