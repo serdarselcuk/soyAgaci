@@ -435,34 +435,53 @@ export function connectorSegments({ positions, graph, visible }) {
   return segments;
 }
 
-// Toggling children/parents must work from EITHER side of the
-// relationship: children stay visible while either parent has them
-// expanded, so closing from one parent switches off both; parents
-// stay visible while any sibling has them expanded, so closing from
-// one sibling switches off all siblings. Opening adds just this
-// person. Returns the new expansion set (expandAll is materialised
-// by the caller before this runs).
-export function toggleChildrenSet(personId, graph, expandedChildren) {
-  const next = new Set(expandedChildren);
+// Toggling children/parents must work from EITHER side, and must
+// switch off EVERY cause keeping that branch visible:
+//   children are visible if either parent expanded children, OR if
+//   any of those children expanded parents (which shows siblings);
+//   parents are visible if any sibling expanded parents, OR if
+//   either parent expanded children.
+// Closing therefore clears both causes; opening adds just this
+// person. Both return { expandedChildren, expandedParents } new
+// sets (expandAll is materialised by the caller before this runs).
+export function toggleChildrenSet(personId, graph,
+                                  expandedChildren, expandedParents) {
+  const children = new Set(expandedChildren);
+  const parents = new Set(expandedParents);
   const family = [personId, ...(graph.spousesOf.get(personId) || [])];
-  const shown = family.some((id) => next.has(id));
-  if (shown) for (const id of family) next.delete(id);
-  else next.add(personId);
-  return next;
+  const kids = [...new Set(family.flatMap(
+    (id) => graph.childrenOf.get(id) || []))];
+  const shown = family.some((id) => children.has(id)) ||
+    kids.some((id) => parents.has(id));
+  if (shown) {
+    for (const id of family) children.delete(id);
+    for (const id of kids) parents.delete(id);
+  } else {
+    children.add(personId);
+  }
+  return { expandedChildren: children, expandedParents: parents };
 }
 
-export function toggleParentsSet(personId, graph, expandedParents) {
-  const next = new Set(expandedParents);
+export function toggleParentsSet(personId, graph,
+                                 expandedChildren, expandedParents) {
+  const children = new Set(expandedChildren);
+  const parents = new Set(expandedParents);
+  const myParents = graph.parentsOf.get(personId) || [];
   const siblings = new Set([personId]);
-  for (const parent of graph.parentsOf.get(personId) || []) {
+  for (const parent of myParents) {
     for (const sibling of graph.childrenOf.get(parent) || []) {
       siblings.add(sibling);
     }
   }
-  const shown = [...siblings].some((id) => next.has(id));
-  if (shown) for (const id of siblings) next.delete(id);
-  else next.add(personId);
-  return next;
+  const shown = [...siblings].some((id) => parents.has(id)) ||
+    myParents.some((id) => children.has(id));
+  if (shown) {
+    for (const id of siblings) parents.delete(id);
+    for (const id of myParents) children.delete(id);
+  } else {
+    parents.add(personId);
+  }
+  return { expandedChildren: children, expandedParents: parents };
 }
 
 // ---------------------------------------------------------------------------

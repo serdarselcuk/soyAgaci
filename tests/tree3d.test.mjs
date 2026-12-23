@@ -313,18 +313,50 @@ test("closing children from the other parent switches off both", () => {
   const { persons, parentChild, partnerships } = family();
   const graph = buildGraph(persons, parentChild, partnerships);
   // Dad opened the children; Mum's close badge must still close them.
-  const after = toggleChildrenSet("mum", graph, new Set(["dad"]));
-  assert.equal(after.size, 0);
+  const after = toggleChildrenSet("mum", graph, new Set(["dad"]), new Set());
+  assert.equal(after.expandedChildren.size, 0);
   // Opening from Mum adds Mum.
-  assert.deepEqual([...toggleChildrenSet("mum", graph, new Set())], ["mum"]);
+  assert.deepEqual(
+    [...toggleChildrenSet("mum", graph, new Set(), new Set())
+      .expandedChildren], ["mum"]);
 });
 
 test("closing parents from a sibling switches off all siblings", () => {
   const { persons, parentChild, partnerships } = family();
   const graph = buildGraph(persons, parentChild, partnerships);
-  // Dad opened parents (showing gp/gm + uncle); Uncle closing parents
-  // from his node hides them, even though Dad was the opener.
-  const after = toggleParentsSet("uncle", graph, new Set(["dad"]));
-  assert.equal(after.size, 0);
-  assert.deepEqual([...toggleParentsSet("dad", graph, new Set())], ["dad"]);
+  const after = toggleParentsSet("uncle", graph, new Set(), new Set(["dad"]));
+  assert.equal(after.expandedParents.size, 0);
+  assert.deepEqual(
+    [...toggleParentsSet("dad", graph, new Set(), new Set())
+      .expandedParents], ["dad"]);
+});
+
+test("close children on mother hides me even though I opened parents", () => {
+  // Serdar's case: I open parents from my node (parents + siblings
+  // show), then close children on my mother's node — my node must
+  // close too, because my expandedParents was the cause showing us.
+  const { persons, parentChild, partnerships } = family();
+  const graph = buildGraph(persons, parentChild, partnerships);
+  const after = toggleChildrenSet(
+    "mum", graph, new Set(["k1"]), new Set(["k1"]));
+  assert.equal(after.expandedParents.has("k1"), false);
+  assert.equal(after.expandedChildren.has("mum"), false);
+  assert.equal(after.expandedChildren.has("dad"), false);
+  // And the layout really hides k1/k2, keeping mum selected-visible
+  // via... focus moves to mum in the app; here check from dad focus.
+  const layout = computeLayout({ persons, parentChild, partnerships,
+    rootId: "gp", focusId: "dad",
+    expandedChildren: after.expandedChildren,
+    expandedParents: after.expandedParents });
+  assert.equal(layout.visible.has("k1"), false);
+  assert.equal(layout.visible.has("mum"), true);
+});
+
+test("close parents on child hides parents opened via father's children", () => {
+  const { persons, parentChild, partnerships } = family();
+  const graph = buildGraph(persons, parentChild, partnerships);
+  const after = toggleParentsSet(
+    "k1", graph, new Set(["dad"]), new Set());
+  assert.equal(after.expandedChildren.has("dad"), false);
+  assert.equal(after.expandedParents.size, 0);
 });
