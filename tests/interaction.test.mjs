@@ -112,3 +112,16 @@ test("center selects me without forcing details open", () => {
 test("initial state is nothing selected, details closed", () => {
   assert.deepEqual(initialInteractionState, S(null, false));
 });
+
+test("node badges toggle children/parents and select the person", () => {
+  const open = nodeInteraction(
+    { selectedId: null, detailsOpen: false },
+    { type: "badge-children", personId: "dad", hasChildren: true });
+  assert.equal(open.state.selectedId, "dad");
+  assert.deepEqual(open.actions, ["toggle-children", "close-menu"]);
+  const close = nodeInteraction(
+    { selectedId: "dad", detailsOpen: true },
+    { type: "badge-parents", personId: "dad", hasParents: true });
+  assert.equal(close.state.detailsOpen, true);
+  assert.deepEqual(close.actions, ["toggle-parents", "close-menu"]);
+});

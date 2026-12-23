@@ -377,7 +377,62 @@ export function computeLayout({ persons, parentChild, partnerships,
   }
 
   return { graph, root, focus, roots, positions, visible, depthOf,
-           generationOf, hiddenChildCounts, hiddenParentCounts };
+           generationOf, hiddenChildCounts, hiddenParentCounts,
+           expandedChildren: childrenSet, expandedParents: parentsSet,
+           expandAll };
+}
+
+// Pedigree-style connectors. Children hang from their parents'
+// joining line, not from each parent separately: the parents are
+// connected first, a drop line falls from the couple's midpoint to a
+// horizontal sibling bus, and a stub runs from the bus to each child.
+// A child with one visible parent drops from that parent the same
+// way. Returns straight segments { from, to, kind } where kind is
+// "couple" (the parents' joining line) or "child" (drop/bus/stub).
+export function connectorSegments({ positions, graph, visible }) {
+  const segments = [];
+  const groups = new Map(); // visible-parent key -> { parents, children }
+  for (const id of visible) {
+    if (!positions.has(id)) continue;
+    const parents = (graph.parentsOf.get(id) || [])
+      .filter((p) => visible.has(p) && positions.has(p));
+    if (!parents.length) continue;
+    const key = [...parents].sort().join("|");
+    if (!groups.has(key)) groups.set(key, { parents, children: [] });
+    groups.get(key).children.push(id);
+  }
+  const seg = (from, to, kind) => segments.push({ from, to, kind });
+  for (const { parents, children } of groups.values()) {
+    const parentPts = parents.map((p) => positions.get(p));
+    const childPts = children.map((c) => positions.get(c));
+    const anchor = {
+      x: parentPts.reduce((s, p) => s + p.x, 0) / parentPts.length,
+      y: parentPts.reduce((s, p) => s + p.y, 0) / parentPts.length,
+      z: parentPts.reduce((s, p) => s + p.z, 0) / parentPts.length,
+    };
+    // Parents first: join them with a line.
+    for (let i = 1; i < parentPts.length; i++) {
+      seg(parentPts[0], parentPts[i], "couple");
+    }
+    const childY = Math.max(...childPts.map((p) => p.y));
+    const busY = anchor.y + (childY - anchor.y) * 0.52;
+    const busZ = (anchor.z +
+      childPts.reduce((s, p) => s + p.z, 0) / childPts.length) / 2;
+    // Drop from the parents' midpoint to the sibling bus.
+    seg(anchor, { x: anchor.x, y: busY, z: busZ }, "child");
+    // The bus spans the children (and the drop point).
+    const xs = [anchor.x, ...childPts.map((p) => p.x)];
+    const minX = Math.min(...xs), maxX = Math.max(...xs);
+    if (maxX - minX > 0.01) {
+      seg({ x: minX, y: busY, z: busZ },
+          { x: maxX, y: busY, z: busZ }, "child");
+    }
+    // Stubs from the bus down to each child.
+    for (const child of childPts) {
+      seg({ x: child.x, y: busY, z: busZ }, child, "child");
+    }
+  }
+  return segments;
 }
 
 // ---------------------------------------------------------------------------
@@ -468,6 +523,30 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
       canvas.width = canvas.height = size;
       const ctx = canvas.getContext("2d");
       const finish = () => {
+        // Spherical shading: light from the upper left, shadow
+        // gathering at the lower right rim, plus a specular glint —
+        // so each flat sprite reads as a ball floating in space.
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(size / 2, size / 2, size / 2 - 4, 0, Math.PI * 2);
+        ctx.clip();
+        const shade = ctx.createRadialGradient(
+          size * 0.34, size * 0.30, size * 0.06,
+          size * 0.52, size * 0.55, size * 0.62);
+        shade.addColorStop(0, "rgba(255,255,255,0.42)");
+        shade.addColorStop(0.35, "rgba(255,255,255,0.10)");
+        shade.addColorStop(0.72, "rgba(0,0,0,0.08)");
+        shade.addColorStop(1, "rgba(0,0,0,0.52)");
+        ctx.fillStyle = shade;
+        ctx.fillRect(0, 0, size, size);
+        const glint = ctx.createRadialGradient(
+          size * 0.33, size * 0.27, 0,
+          size * 0.33, size * 0.27, size * 0.20);
+        glint.addColorStop(0, "rgba(255,255,255,0.75)");
+        glint.addColorStop(1, "rgba(255,255,255,0)");
+        ctx.fillStyle = glint;
+        ctx.fillRect(0, 0, size, size);
+        ctx.restore();
         if (isSelected) {
           // Electric-cyan outer ring: selection, distinct from the
           // white/gold "me" rings inside it.
@@ -499,7 +578,13 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
       const drawInitials = () => {
         ctx.beginPath();
         ctx.arc(size / 2, size / 2, size / 2 - 4, 0, Math.PI * 2);
-        ctx.fillStyle = colorFor(person);
+        const base = ctx.createRadialGradient(
+          size * 0.36, size * 0.32, size * 0.08,
+          size / 2, size / 2, size * 0.58);
+        base.addColorStop(0, "#ffffff");
+        base.addColorStop(0.25, colorFor(person));
+        base.addColorStop(1, "#10131f");
+        ctx.fillStyle = base;
         ctx.fill();
         ctx.fillStyle = "#fff8ea";
         ctx.font = `700 ${size * 0.36}px Georgia, serif`;
@@ -563,7 +648,13 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
     const ctx = canvas.getContext("2d");
     ctx.beginPath();
     ctx.arc(size / 2, size / 2, size / 2 - 6, 0, Math.PI * 2);
-    ctx.fillStyle = "#d9a441";
+    const ball = ctx.createRadialGradient(
+      size * 0.36, size * 0.32, size * 0.06,
+      size / 2, size / 2, size * 0.56);
+    ball.addColorStop(0, "#ffe9b0");
+    ball.addColorStop(0.45, "#d9a441");
+    ball.addColorStop(1, "#7a5514");
+    ctx.fillStyle = ball;
     ctx.fill();
     ctx.lineWidth = 6;
     ctx.strokeStyle = "#070b16";
@@ -581,10 +672,31 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
   const lineMatChild = new THREE.LineBasicMaterial({
     color: 0x8fbf7f, transparent: true, opacity: 0.55,
   });
+  const lineMatCouple = new THREE.LineBasicMaterial({
+    color: 0xe0a458, transparent: true, opacity: 0.95,
+  });
   const lineMatSpouse = new THREE.LineDashedMaterial({
     color: 0xe0a458, transparent: true, opacity: 0.9,
     dashSize: 0.28, gapSize: 0.18,
   });
+
+  // Soft drop shadow behind each sphere, offset down-right.
+  const shadowMaterial = (() => {
+    const size = 128;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    const g = ctx.createRadialGradient(
+      size / 2, size / 2, size * 0.1, size / 2, size / 2, size / 2);
+    g.addColorStop(0, "rgba(0,0,0,0.55)");
+    g.addColorStop(0.7, "rgba(0,0,0,0.28)");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(canvas);
+    return new THREE.SpriteMaterial({
+      map: tex, transparent: true, depthWrite: false });
+  })();
 
   function curveLine(a, b, material) {
     const mid = new THREE.Vector3(
@@ -606,7 +718,9 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
       if (obj.material) {
         // Keep cached disc textures; dispose label/badge textures.
         if (obj.userData.ownTexture) obj.material.map?.dispose?.();
-        if (obj.material !== lineMatChild && obj.material !== lineMatSpouse) {
+        if (obj.material !== lineMatChild && obj.material !== lineMatSpouse &&
+            obj.material !== lineMatCouple &&
+            obj.material !== shadowMaterial) {
           obj.material.dispose?.();
         }
       }
@@ -637,16 +751,36 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
       return b || d ? `${b || "?"} – ${d || ""}` : "";
     };
 
-    // Links first (under nodes)
-    for (const link of parentChild || []) {
-      const a = positions.get(link.parent_id);
-      const b = positions.get(link.child_id);
-      if (a && b) group.add(curveLine(a, b, lineMatChild));
+    // Links first (under nodes): pedigree connectors — parents joined
+    // first, drop from their midpoint to a sibling bus, stubs to the
+    // children. Partnerships with no visible child keep the dashed
+    // curve; with children, the couple segment is their joining line.
+    const segments = connectorSegments({ positions, graph, visible });
+    const couplePairs = new Set();
+    for (const id of visible) {
+      const parents = (graph.parentsOf.get(id) || [])
+        .filter((p) => visible.has(p));
+      if (parents.length >= 2) {
+        couplePairs.add([...parents].sort().join("|"));
+      }
+    }
+    const linePoints = { couple: [], child: [] };
+    for (const s of segments) {
+      linePoints[s.kind].push(s.from.x, s.from.y, s.from.z,
+                              s.to.x, s.to.y, s.to.z);
+    }
+    for (const [kind, material] of [["child", lineMatChild],
+                                    ["couple", lineMatCouple]]) {
+      if (!linePoints[kind].length) continue;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(
+        linePoints[kind], 3));
+      group.add(new THREE.LineSegments(geo, material));
     }
     const seenPairs = new Set();
     for (const rel of partnerships || []) {
       const key = [rel.person_a_id, rel.person_b_id].sort().join("|");
-      if (seenPairs.has(key)) continue;
+      if (seenPairs.has(key) || couplePairs.has(key)) continue;
       seenPairs.add(key);
       const a = positions.get(rel.person_a_id);
       const b = positions.get(rel.person_b_id);
@@ -669,6 +803,11 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
           map: tex, transparent: true, depthWrite: false,
         }));
         const scale = isMe ? 2.95 : id === layout.focus ? 2.5 : 2.05;
+        const shadow = new THREE.Sprite(shadowMaterial);
+        shadow.scale.set(scale * 1.18, scale * 1.18, 1);
+        shadow.position.set(pos.x + scale * 0.10,
+                            pos.y - scale * 0.14, pos.z - 0.25);
+        group.add(shadow);
         sprite.scale.set(scale, scale, 1);
         sprite.position.set(pos.x, pos.y, pos.z);
         sprite.userData.personId = id;
@@ -691,28 +830,33 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
         label.position.set(pos.x, pos.y - scale / 2 - 0.55, pos.z);
         group.add(label);
 
-        const hidden = hiddenChildCounts.get(id);
-        if (hidden) {
+        // Open/close badges on the node itself: bottom-right toggles
+        // children (+N when closed, − when open), top-right toggles
+        // parents (↑N / −). Clickable — closing is always one tap.
+        const addBadge = (text, action, dy) => {
           const badge = new THREE.Sprite(new THREE.SpriteMaterial({
-            map: badgeTexture(`+${hidden}`), transparent: true, depthWrite: false,
+            map: badgeTexture(text), transparent: true, depthWrite: false,
           }));
           badge.userData.ownTexture = true;
+          badge.userData.personId = id;
+          badge.userData.badgeAction = action;
           badge.scale.set(0.85, 0.85, 1);
           badge.position.set(pos.x + scale / 2 - 0.15,
-                             pos.y - scale / 2 + 0.15, pos.z + 0.1);
+                             pos.y + dy, pos.z + 0.1);
           group.add(badge);
+          pickables.push(badge);
+        };
+        const hasChildren = (graph.childrenOf.get(id) || []).length > 0;
+        const hasParents = (graph.parentsOf.get(id) || []).length > 0;
+        const hidden = hiddenChildCounts.get(id);
+        if (hasChildren) {
+          addBadge(hidden ? `+${hidden}` : "−", "badge-children",
+                   -scale / 2 + 0.15);
         }
         const hiddenParents = hiddenParentCounts.get(id);
-        if (hiddenParents) {
-          const badge = new THREE.Sprite(new THREE.SpriteMaterial({
-            map: badgeTexture(`↑${hiddenParents}`),
-            transparent: true, depthWrite: false,
-          }));
-          badge.userData.ownTexture = true;
-          badge.scale.set(0.85, 0.85, 1);
-          badge.position.set(pos.x + scale / 2 - 0.15,
-                             pos.y + scale / 2 - 0.15, pos.z + 0.1);
-          group.add(badge);
+        if (hasParents) {
+          addBadge(hiddenParents ? `↑${hiddenParents}` : "−",
+                   "badge-parents", scale / 2 - 0.15);
         }
       })());
     }
@@ -799,7 +943,9 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
       -((clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(ndc, camera);
     const hit = raycaster.intersectObjects(pickables, false)[0];
-    return hit?.object.userData.personId || null;
+    if (!hit) return null;
+    return { personId: hit.object.userData.personId,
+             badgeAction: hit.object.userData.badgeAction || null };
   }
   function cancelPress() {
     if (press?.longTimer) clearTimeout(press.longTimer);
@@ -819,11 +965,11 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
     if (e.pointerType === "touch" && e.button === 0) {
       press.longTimer = setTimeout(() => {
         if (!press || press.id !== e.pointerId) return;
-        const personId = pick(press.x, press.y);
-        if (personId) {
+        const hit = pick(press.x, press.y);
+        if (hit) {
           press.longFired = true;
           navigator.vibrate?.(15);
-          onNodeGesture?.({ type: "context", personId,
+          onNodeGesture?.({ type: "context", personId: hit.personId,
                             x: press.x, y: press.y });
         }
       }, 500);
@@ -846,7 +992,8 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
     const moved = Math.hypot(e.clientX - x, e.clientY - y);
     const dt = performance.now() - t;
     if (moved > 6 || dt > 450) return; // drag / orbit, not a click
-    const personId = pick(e.clientX, e.clientY);
+    const hit = pick(e.clientX, e.clientY);
+    const personId = hit?.personId || null;
     if (button === 2) {
       // Right-click: context menu on a node; empty space does nothing
       // (right-drag pan must never deselect by accident).
@@ -858,6 +1005,12 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
     if (!personId) {
       lastTap = null;
       onNodeGesture?.({ type: "empty", personId: null });
+      return;
+    }
+    if (hit.badgeAction) {
+      // +N / − badge: open or close that branch directly.
+      lastTap = null;
+      onNodeGesture?.({ type: hit.badgeAction, personId });
       return;
     }
     const now = performance.now();

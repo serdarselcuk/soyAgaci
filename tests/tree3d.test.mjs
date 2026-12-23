@@ -273,3 +273,36 @@ test("465-person synthetic tree lays out fast with unique positions", () => {
               Number.isFinite(pos.z));
   }
 });
+
+import { connectorSegments } from "../tree3d.js";
+
+test("connectors join parents first, drop from midpoint to sibling bus", () => {
+  const { persons, parentChild, partnerships } = family();
+  const layout = computeLayout({ persons, parentChild, partnerships,
+    rootId: "gp", focusId: "dad",
+    expandedChildren: new Set(["dad"]), expandedParents: new Set(["dad"]) });
+  const segs = connectorSegments(layout);
+  const pos = layout.positions;
+  // Dad+Mum joined by a couple segment.
+  const couple = segs.filter((s) => s.kind === "couple");
+  assert.ok(couple.some((s) =>
+    (s.from === pos.get("dad") && s.to === pos.get("mum")) ||
+    (s.from === pos.get("mum") && s.to === pos.get("dad"))));
+  // Drop starts at the parents' midpoint, not at either parent.
+  const midX = (pos.get("dad").x + pos.get("mum").x) / 2;
+  const drop = segs.find((s) => s.kind === "child" &&
+    Math.abs(s.from.x - midX) < 1e-9 &&
+    s.from.y === pos.get("dad").y && s.to.y < s.from.y);
+  assert.ok(drop, "drop from couple midpoint");
+  // Bus is horizontal between the generations; stubs reach each kid.
+  const busY = drop.to.y;
+  assert.ok(busY < pos.get("dad").y && busY > pos.get("k1").y);
+  for (const kid of ["k1", "k2"]) {
+    assert.ok(segs.some((s) => s.kind === "child" &&
+      s.from.y === busY && s.to === pos.get(kid)), `stub to ${kid}`);
+  }
+  // No direct parent->child diagonal segments.
+  assert.ok(!segs.some((s) =>
+    (s.from === pos.get("dad") || s.from === pos.get("mum")) &&
+    (s.to === pos.get("k1") || s.to === pos.get("k2"))));
+});

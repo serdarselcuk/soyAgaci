@@ -72,6 +72,24 @@ export function nodeInteraction(state, event) {
                                    : ["hint-no-parents", "close-menu"]);
     }
 
+    case "badge-children": { // +N / − badge on the node itself
+      if (!event.personId) return done({ selectedId, detailsOpen }, []);
+      const keepDetails = event.personId === selectedId && detailsOpen;
+      return done({ selectedId: event.personId, detailsOpen: keepDetails },
+                  event.hasChildren
+                    ? ["toggle-children", "close-menu"]
+                    : ["hint-no-children", "close-menu"]);
+    }
+
+    case "badge-parents": {
+      if (!event.personId) return done({ selectedId, detailsOpen }, []);
+      const keepDetails = event.personId === selectedId && detailsOpen;
+      return done({ selectedId: event.personId, detailsOpen: keepDetails },
+                  event.hasParents
+                    ? ["toggle-parents", "close-menu"]
+                    : ["hint-no-parents", "close-menu"]);
+    }
+
     case "menu-details": {
       if (!selectedId) return done({ selectedId, detailsOpen }, []);
       return done({ selectedId, detailsOpen: true },
