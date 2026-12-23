@@ -435,6 +435,36 @@ export function connectorSegments({ positions, graph, visible }) {
   return segments;
 }
 
+// Toggling children/parents must work from EITHER side of the
+// relationship: children stay visible while either parent has them
+// expanded, so closing from one parent switches off both; parents
+// stay visible while any sibling has them expanded, so closing from
+// one sibling switches off all siblings. Opening adds just this
+// person. Returns the new expansion set (expandAll is materialised
+// by the caller before this runs).
+export function toggleChildrenSet(personId, graph, expandedChildren) {
+  const next = new Set(expandedChildren);
+  const family = [personId, ...(graph.spousesOf.get(personId) || [])];
+  const shown = family.some((id) => next.has(id));
+  if (shown) for (const id of family) next.delete(id);
+  else next.add(personId);
+  return next;
+}
+
+export function toggleParentsSet(personId, graph, expandedParents) {
+  const next = new Set(expandedParents);
+  const siblings = new Set([personId]);
+  for (const parent of graph.parentsOf.get(personId) || []) {
+    for (const sibling of graph.childrenOf.get(parent) || []) {
+      siblings.add(sibling);
+    }
+  }
+  const shown = [...siblings].some((id) => next.has(id));
+  if (shown) for (const id of siblings) next.delete(id);
+  else next.add(personId);
+  return next;
+}
+
 // ---------------------------------------------------------------------------
 // Three.js renderer (browser only; lazy CDN load)
 // ---------------------------------------------------------------------------
@@ -672,11 +702,14 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
   const lineMatChild = new THREE.LineBasicMaterial({
     color: 0x8fbf7f, transparent: true, opacity: 0.55,
   });
-  const lineMatCouple = new THREE.LineBasicMaterial({
-    color: 0xe0a458, transparent: true, opacity: 0.95,
+  const tubeMatChild = new THREE.MeshBasicMaterial({
+    color: 0xa9dc8f, transparent: true, opacity: 0.92,
+  });
+  const tubeMatCouple = new THREE.MeshBasicMaterial({
+    color: 0xf2b45c, transparent: true, opacity: 0.98,
   });
   const lineMatSpouse = new THREE.LineDashedMaterial({
-    color: 0xe0a458, transparent: true, opacity: 0.9,
+    color: 0xf2b45c, transparent: true, opacity: 1,
     dashSize: 0.28, gapSize: 0.18,
   });
 
@@ -719,7 +752,8 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
         // Keep cached disc textures; dispose label/badge textures.
         if (obj.userData.ownTexture) obj.material.map?.dispose?.();
         if (obj.material !== lineMatChild && obj.material !== lineMatSpouse &&
-            obj.material !== lineMatCouple &&
+            obj.material !== tubeMatChild &&
+            obj.material !== tubeMatCouple &&
             obj.material !== shadowMaterial) {
           obj.material.dispose?.();
         }
@@ -764,18 +798,22 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
         couplePairs.add([...parents].sort().join("|"));
       }
     }
-    const linePoints = { couple: [], child: [] };
+    // Segments as thin tubes: WebGL hairlines are nearly invisible
+    // against the space background, tubes read at any zoom.
     for (const s of segments) {
-      linePoints[s.kind].push(s.from.x, s.from.y, s.from.z,
-                              s.to.x, s.to.y, s.to.z);
-    }
-    for (const [kind, material] of [["child", lineMatChild],
-                                    ["couple", lineMatCouple]]) {
-      if (!linePoints[kind].length) continue;
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.Float32BufferAttribute(
-        linePoints[kind], 3));
-      group.add(new THREE.LineSegments(geo, material));
+      const from = new THREE.Vector3(s.from.x, s.from.y, s.from.z);
+      const to = new THREE.Vector3(s.to.x, s.to.y, s.to.z);
+      const length = from.distanceTo(to);
+      if (length < 0.01) continue;
+      const radius = s.kind === "couple" ? 0.05 : 0.038;
+      const tube = new THREE.Mesh(
+        new THREE.CylinderGeometry(radius, radius, length, 6, 1, true),
+        s.kind === "couple" ? tubeMatCouple : tubeMatChild);
+      tube.position.copy(from).add(to).multiplyScalar(0.5);
+      tube.quaternion.setFromUnitVectors(
+        new THREE.Vector3(0, 1, 0),
+        to.clone().sub(from).normalize());
+      group.add(tube);
     }
     const seenPairs = new Set();
     for (const rel of partnerships || []) {

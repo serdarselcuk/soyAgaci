@@ -4,27 +4,28 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261223s";
+  from "./importer.js?v=20261223t";
 import { classifyIdentifier, isAutoUsername, validateUsername }
-  from "./identifier.js?v=20261223s";
+  from "./identifier.js?v=20261223t";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
-         initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261223s";
-import { nodeInteraction } from "./interaction.js?v=20261223s";
+         initialExpansion, revealExpansion,
+         toggleChildrenSet, toggleParentsSet }
+  from "./tree3d.js?v=20261223t";
+import { nodeInteraction } from "./interaction.js?v=20261223t";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261223s";
+  from "./editing.js?v=20261223t";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261223s";
+  from "./i18n.js?v=20261223t";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, normalizeInviteOutcome, hasUsableInviteOutcome,
          effectiveInviteStatus, invitePreviewState, inviteErrorKey }
-  from "./invitations.js?v=20261223s";
+  from "./invitations.js?v=20261223t";
 import { splitFullName, searchPersons, exactNameMatches, foldName }
-  from "./relpicker.js?v=20261223s";
+  from "./relpicker.js?v=20261223t";
 import { mergeTreeData, connectionsForPerson }
-  from "./merge.js?v=20261223s";
+  from "./merge.js?v=20261223t";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -938,21 +939,23 @@ function materialiseExpansion() {
     .map((person) => person.id));
   state.expandAll = false;
 }
+// Closing works from either parent / any sibling: the helpers switch
+// off everyone whose expansion is keeping that branch visible. The
+// clicked node is selected by the badge/menu interaction first, so
+// after closing (even the branch containing where you started) you
+// stay anchored on the node whose button you pressed.
 function toggleChildren(personId) {
   materialiseExpansion();
-  if (state.expanded.has(personId)) state.expanded.delete(personId);
-  else state.expanded.add(personId);
+  state.expanded = toggleChildrenSet(
+    personId, currentGraph(), state.expanded);
   refreshTree3D().then(() =>
     tree3d?.focusPerson(personId, { gentle: true }));
   updateDetailsToggleButtons(personId);
 }
 function toggleParents(personId) {
   materialiseExpansion();
-  if (state.expandedParents.has(personId)) {
-    state.expandedParents.delete(personId);
-  } else {
-    state.expandedParents.add(personId);
-  }
+  state.expandedParents = toggleParentsSet(
+    personId, currentGraph(), state.expandedParents);
   refreshTree3D().then(() =>
     tree3d?.focusPerson(personId, { gentle: true }));
   updateDetailsToggleButtons(personId);
@@ -1063,9 +1066,13 @@ function detailsToggleLabels(personId) {
   const graph = currentGraph();
   const kids = graph.childrenOf.get(personId) || [];
   const parents = graph.parentsOf.get(personId) || [];
-  const kidsShown = state.expandAll || state.expanded.has(personId);
+  const kidsShown = state.expandAll || state.expanded.has(personId) ||
+    (graph.spousesOf.get(personId) || [])
+      .some((id) => state.expanded.has(id));
   const parentsShown = state.expandAll ||
-    state.expandedParents.has(personId);
+    state.expandedParents.has(personId) ||
+    parents.some((parent) => (graph.childrenOf.get(parent) || [])
+      .some((id) => state.expandedParents.has(id)));
   return {
     children: !kids.length ? t("details.noChildren")
       : t(kidsShown ? "details.hideChildren" : "details.showChildren",

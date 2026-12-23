@@ -306,3 +306,25 @@ test("connectors join parents first, drop from midpoint to sibling bus", () => {
     (s.from === pos.get("dad") || s.from === pos.get("mum")) &&
     (s.to === pos.get("k1") || s.to === pos.get("k2"))));
 });
+
+import { toggleChildrenSet, toggleParentsSet } from "../tree3d.js";
+
+test("closing children from the other parent switches off both", () => {
+  const { persons, parentChild, partnerships } = family();
+  const graph = buildGraph(persons, parentChild, partnerships);
+  // Dad opened the children; Mum's close badge must still close them.
+  const after = toggleChildrenSet("mum", graph, new Set(["dad"]));
+  assert.equal(after.size, 0);
+  // Opening from Mum adds Mum.
+  assert.deepEqual([...toggleChildrenSet("mum", graph, new Set())], ["mum"]);
+});
+
+test("closing parents from a sibling switches off all siblings", () => {
+  const { persons, parentChild, partnerships } = family();
+  const graph = buildGraph(persons, parentChild, partnerships);
+  // Dad opened parents (showing gp/gm + uncle); Uncle closing parents
+  // from his node hides them, even though Dad was the opener.
+  const after = toggleParentsSet("uncle", graph, new Set(["dad"]));
+  assert.equal(after.size, 0);
+  assert.deepEqual([...toggleParentsSet("dad", graph, new Set())], ["dad"]);
+});
