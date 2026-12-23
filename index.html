@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title data-i18n="app.title">Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261222p" />
+  <link rel="stylesheet" href="styles.css?v=20261222q" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -345,10 +345,7 @@
         </select></label>
       <label><span data-i18n="accept.detail">Detail (optional)</span>
         <input id="acceptDetail" data-i18n-placeholder="accept.detailPlaceholder" placeholder="e.g. paternal grandfather" /></label>
-      <label class="check">
-        <input type="checkbox" id="acceptGrantView" />
-        <span data-i18n="accept.grantView">Also give each other view access to these two trees</span>
-      </label>
+      <p class="muted small" data-i18n="accept.mergeNote">Accepting joins the two families at this person: you will each see the other's family merged into your own tree, and each get view access to the other's tree.</p>
       <div class="row end">
         <button type="button" id="acceptCancel" data-i18n="accept.cancel">Cancel</button>
         <button class="primary" type="submit" data-i18n="accept.acceptConnect">Accept &amp; connect trees</button>
@@ -414,7 +411,7 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261222p"></script>
+  <script src="config.js?v=20261222q"></script>
   <script>
     // Last-resort boot watchdog: if the module app hasn't rendered a
     // view within 8s (CDN/module failure, hung network), replace the
@@ -435,6 +432,6 @@
       el.appendChild(btn);
     }, 8000);
   </script>
-  <script type="module" src="app.js?v=20261222p"></script>
+  <script type="module" src="app.js?v=20261222q"></script>
 </body>
 </html>

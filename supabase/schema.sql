@@ -651,12 +651,14 @@ begin
   )
   returning * into v_conn;
 
-  if p_grant_view_access then
-    insert into public.tree_members (tree_id, user_id, role, invited_by)
-    values (v_req.requester_tree_id, v_req.recipient_id, 'viewer', v_req.requester_id),
-           (v_req.recipient_tree_id, v_req.requester_id, 'viewer', v_req.recipient_id)
-    on conflict (tree_id, user_id) do nothing;
-  end if;
+  -- A connection is defined on a person: accepting joins the two
+  -- families at that anchor, so both owners must be able to view
+  -- each other's tree for the merged view. Always grant mutual
+  -- view access (p_grant_view_access kept for call compatibility).
+  insert into public.tree_members (tree_id, user_id, role, invited_by)
+  values (v_req.requester_tree_id, v_req.recipient_id, 'viewer', v_req.requester_id),
+         (v_req.recipient_tree_id, v_req.requester_id, 'viewer', v_req.recipient_id)
+  on conflict (tree_id, user_id) do nothing;
 
   return v_conn;
 end;
@@ -1884,6 +1886,11 @@ begin
   select * into v_my_tree from public.family_trees t
    where t.owner_id = auth.uid();
   if found and v_my_tree.id <> v_inv.tree_id then
+    -- Mutual view access: the inviter can now see the acceptor's
+    -- tree too, so the connection merges both ways at this person.
+    insert into public.tree_members (tree_id, user_id, role, invited_by)
+    values (v_my_tree.id, v_inv.inviter_id, 'viewer', auth.uid())
+    on conflict (tree_id, user_id) do nothing;
     select * into v_my_person from public.persons p
      where p.tree_id = v_my_tree.id and p.linked_user_id = auth.uid();
     if found and not exists (

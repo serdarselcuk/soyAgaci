@@ -4,25 +4,27 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222p";
+  from "./importer.js?v=20261222q";
 import { classifyIdentifier, isAutoUsername, validateUsername }
-  from "./identifier.js?v=20261222p";
+  from "./identifier.js?v=20261222q";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222p";
-import { nodeInteraction } from "./interaction.js?v=20261222p";
+  from "./tree3d.js?v=20261222q";
+import { nodeInteraction } from "./interaction.js?v=20261222q";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222p";
+  from "./editing.js?v=20261222q";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222p";
+  from "./i18n.js?v=20261222q";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, normalizeInviteOutcome, hasUsableInviteOutcome,
          effectiveInviteStatus, invitePreviewState, inviteErrorKey }
-  from "./invitations.js?v=20261222p";
+  from "./invitations.js?v=20261222q";
 import { splitFullName, searchPersons, exactNameMatches, foldName }
-  from "./relpicker.js?v=20261222p";
+  from "./relpicker.js?v=20261222q";
+import { mergeTreeData, connectionsForPerson }
+  from "./merge.js?v=20261222q";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -202,7 +204,12 @@ async function switchLanguage(language) {
 const ownTree = () =>
   state.trees.find((t) => t.owner_id === state.user?.id) || null;
 // The person in the current tree linked to my login ("this is me").
-const mePerson = () => linkedPerson(state.persons, state.user?.id);
+// Prefer my persona in the tree being viewed; merged connected
+// trees may contain another persona linked to my login.
+const mePerson = () =>
+  state.persons.find((p) => p.tree_id === state.currentTree?.id &&
+    p.linked_user_id === state.user?.id) ||
+  linkedPerson(state.persons, state.user?.id);
 const isOwnCurrentTree = () =>
   Boolean(state.currentTree && state.user &&
           state.currentTree.owner_id === state.user.id);
@@ -386,16 +393,31 @@ async function loadTreeData() {
     state.photoUrls = {}; // demo photos ride on person.photo_data
     return;
   }
+  // Connected trees are merged into this one at their anchor person:
+  // load every tree joined to the current tree by an active
+  // connection (and that we can actually view), then unify.
+  const memberTreeIds = new Set(state.trees.map((t) => t.id));
+  const connectedIds = [...new Set(state.connections
+    .filter((c) => c.status === "active" &&
+      (c.tree_a_id === treeId || c.tree_b_id === treeId))
+    .map((c) => c.tree_a_id === treeId ? c.tree_b_id : c.tree_a_id)
+    .filter((id) => memberTreeIds.has(id)))];
+  const treeIds = [treeId, ...connectedIds];
   const [persons, links, partners] = await Promise.all([
-    supabase.from("persons").select("*").eq("tree_id", treeId)
+    supabase.from("persons").select("*").in("tree_id", treeIds)
       .order("birth_date", { nullsFirst: false }),
-    supabase.from("parent_child").select("*").eq("tree_id", treeId),
-    supabase.from("partnerships").select("*").eq("tree_id", treeId),
+    supabase.from("parent_child").select("*").in("tree_id", treeIds),
+    supabase.from("partnerships").select("*").in("tree_id", treeIds),
   ]);
   for (const r of [persons, links, partners]) if (r.error) throw r.error;
-  state.persons = persons.data;
-  state.parentChild = links.data;
-  state.partnerships = partners.data;
+  const merged = mergeTreeData({
+    currentTreeId: treeId, persons: persons.data,
+    parentChild: links.data, partnerships: partners.data,
+    connections: state.connections,
+  });
+  state.persons = merged.persons;
+  state.parentChild = merged.parentChild;
+  state.partnerships = merged.partnerships;
   const linkedIds = [...new Set(state.persons
     .map((person) => person.linked_user_id)
     .filter((id) => id && id !== state.user.id))];
@@ -505,7 +527,10 @@ async function refresh() {
   } else {
     state.currentTree = state.trees.find((t) => t.id === state.currentTree.id);
   }
-  await Promise.all([loadTreeData(), loadRequestsAndConnections()]);
+  // Connections first: loadTreeData merges connected trees into the
+  // current one, so it needs the connection definitions.
+  await loadRequestsAndConnections();
+  await loadTreeData();
   renderAll();
   maybeShowChooseUsername();
 }
@@ -1048,10 +1073,39 @@ function openPersonDetails(personId) {
         </div>` : ""}
     </div>`;
 
+  // The connection definition, anchored on this person: which persona
+  // in which tree they are joined to, and that the families merge here.
+  const personConnections = connectionsForPerson(
+    state.connections, person._mergedPersonIds || [personId]);
+  const sourceTree = state.trees.find((t) => t.id === person.tree_id);
+  const connectionSection = `
+    ${person.tree_id !== state.currentTree?.id && sourceTree
+      ? `<p class="conflict-note">${esc(t("conn.fromTree",
+          { tree: sourceTree.name }))}</p>` : ""}
+    ${personConnections.map((c) => {
+      const otherTreeId = c.tree_a_id === person.tree_id
+        ? c.tree_b_id : c.tree_a_id;
+      const otherTree = state.trees.find((t) => t.id === otherTreeId);
+      return `<div class="invite-block">
+        <h4>${esc(t("conn.definitionTitle"))}</h4>
+        <p class="small">${esc(t(
+          c.relationship_type === "same_person"
+            ? "conn.definitionSame" : "conn.definitionOther", {
+            personA: c.person_a_name, treeA: c.tree_a_name,
+            personB: c.person_b_name, treeB: c.tree_b_name,
+            relationship: relLabel(c.relationship_type) }))}</p>
+        ${c.relationship_detail
+          ? `<p class="small muted">${esc(c.relationship_detail)}</p>` : ""}
+        ${otherTree ? `<button type="button" class="small"
+            data-open-tree="${otherTree.id}">${esc(t("conn.openTree",
+            { tree: otherTree.name }))}</button>` : ""}
+      </div>`;
+    }).join("")}`;
   const pendingInvite = state.invitations.find((i) =>
     i.person_id === personId && i.tree_id === state.currentTree?.id &&
     effectiveInviteStatus(i) === "pending");
-  const inviteSection = !isOwnCurrentTree() ? "" : `
+  const inviteSection = !isOwnCurrentTree() ||
+      person.tree_id !== state.currentTree?.id ? "" : `
     <div class="invite-block">
       <h4>${esc(t("invite.title", { name: fullName(person) }))}</h4>
       ${pendingInvite && !person.linked_user_id
@@ -1167,6 +1221,7 @@ function openPersonDetails(personId) {
         <button type="button" id="detailsEditCancel">${esc(t("details.cancel"))}</button>
       </div>
     </form>` : ""}
+    ${connectionSection}
     ${inviteSection}
     ${relSection(t("details.parents"), "parent", graph.parentsOf.get(personId) || [])}
     ${relSection(t("details.spousePartner"), "spouse", graph.spousesOf.get(personId) || [])}
@@ -1315,6 +1370,18 @@ function openPersonDetails(personId) {
     }
     await refreshAndReopen(personId);
   };
+
+  document.querySelectorAll("[data-open-tree]").forEach((b) =>
+    b.addEventListener("click", async () => {
+      const tree = state.trees.find((t) => t.id === b.dataset.openTree);
+      if (!tree) return;
+      state.currentTree = tree;
+      await loadTreeData();
+      renderAll();
+      const merged = state.persons.find((p) =>
+        (p._mergedPersonIds || [p.id]).includes(personId));
+      if (merged) openPersonDetails(merged.id);
+    }));
 
   document.querySelectorAll("[data-unlink]").forEach((b) =>
     b.addEventListener("click", guard(async () => {
@@ -1503,11 +1570,16 @@ function approverFor(person) {
   if (!isLive || !person) return null; // demo: edits apply locally
   const treeOwners = Object.fromEntries(
     state.trees.map((t) => [t.id, t.owner_id]));
-  return detectApprover({
+  const detected = detectApprover({
     person, currentUserId: state.user.id,
     connections: state.connections,
     connectionRequests: state.requests, treeOwners,
   });
+  if (detected) return detected;
+  // A person merged in from a connected tree belongs to that tree's
+  // owner: edits go to them for approval, never direct writes.
+  const owner = treeOwners[person.tree_id];
+  return owner && owner !== state.user.id ? owner : null;
 }
 const usernameFor = (userId) =>
   state.profilesById[userId]?.username || null;
@@ -1523,7 +1595,7 @@ async function createChangeRequest({ anchor, changeType, payload, related }) {
     requesterUsername: state.profile?.username || "",
   });
   const { error } = await supabase.rpc("create_change_request", {
-    p_tree_id: state.currentTree.id, p_person_id: anchor.id,
+    p_tree_id: anchor.tree_id, p_person_id: anchor.id,
     p_change_type: changeType, p_payload: payload,
   });
   if (error) {
@@ -1572,7 +1644,7 @@ async function directUpdatePerson(person, fields) {
     return;
   }
   const { error } = await supabase.from("persons").update(fields)
-    .eq("id", person.id).eq("tree_id", state.currentTree.id);
+    .eq("id", person.id).eq("tree_id", person.tree_id);
   if (error) throw error;
 }
 
@@ -1590,7 +1662,7 @@ async function directDeletePerson(person) {
     return;
   }
   const { error } = await supabase.from("persons").delete()
-    .eq("id", person.id).eq("tree_id", state.currentTree.id);
+    .eq("id", person.id).eq("tree_id", person.tree_id);
   if (error) throw error;
   if (person.photo_path) {
     await supabase.storage.from("person-photos")
@@ -2003,7 +2075,12 @@ async function answerChangeRequest(requestId, action) {
 
 
 function renderPeople() {
-  const options = state.persons.map(
+  // New-person parent/spouse choices must be personas in this tree
+  // (links are tree-scoped); merged connected people are listed
+  // below with their source tree, but can't be link targets here.
+  const ownPersons = state.persons.filter(
+    (p) => p.tree_id === state.currentTree?.id);
+  const options = ownPersons.map(
     (p) => `<option value="${p.id}">${esc(fullName(p))}</option>`).join("");
   $("pParent").innerHTML = `<option value="">${esc(t("people.noneOption"))}</option>` + options;
   $("pSpouse").innerHTML = `<option value="">${esc(t("people.noneOption"))}</option>` + options;
@@ -2012,7 +2089,7 @@ function renderPeople() {
   $("peopleList").innerHTML = state.persons.length
     ? state.persons.map((p) => `<li class="person-row" data-person="${p.id}"
         title="${esc(t("people.openDetails"))}">${avatarHtml(p)}
-        <span><strong>${esc(fullName(p))}</strong>${p.linked_user_id === state.user?.id ? ` <span class="you-badge">${esc(t("me.youBadge"))}</span>` : ""}
+        <span><strong>${esc(fullName(p))}</strong>${p.linked_user_id === state.user?.id ? ` <span class="you-badge">${esc(t("me.youBadge"))}</span>` : ""}${p.tree_id !== state.currentTree?.id ? ` <span class="you-badge">🔗 ${esc(state.trees.find((tr) => tr.id === p.tree_id)?.name || "")}</span>` : ""}
         <small>${esc([formatDate(p.birth_date), p.birth_place].filter(Boolean).join(" · ") || "—")}</small></span></li>`).join("")
     : `<li class="muted">${esc(t("people.nobodyYet"))}</li>`;
   document.querySelectorAll("[data-person]").forEach((li) =>
@@ -2292,7 +2369,7 @@ async function acceptRequest() {
   const personId = $("acceptPersona").value;
   const relationship = $("acceptRelationship").value;
   const detail = $("acceptDetail").value.trim();
-  const grantView = $("acceptGrantView").checked;
+  const grantView = true; // connection = mutual view + merged family
   if (!personId) throw new Error(t("conn.addPersonFirstAccept"));
 
   if (!isLive) {
