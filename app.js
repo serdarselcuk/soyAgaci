@@ -4,22 +4,22 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222j";
-import { classifyIdentifier } from "./identifier.js?v=20261222j";
+  from "./importer.js?v=20261222k";
+import { classifyIdentifier } from "./identifier.js?v=20261222k";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222j";
-import { nodeInteraction } from "./interaction.js?v=20261222j";
+  from "./tree3d.js?v=20261222k";
+import { nodeInteraction } from "./interaction.js?v=20261222k";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222j";
+  from "./editing.js?v=20261222k";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222j";
+  from "./i18n.js?v=20261222k";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
-         mailtoLink, effectiveInviteStatus, invitePreviewState,
-         inviteErrorKey }
-  from "./invitations.js?v=20261222j";
+         mailtoLink, normalizeInviteOutcome, effectiveInviteStatus,
+         invitePreviewState, inviteErrorKey }
+  from "./invitations.js?v=20261222k";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -1684,7 +1684,8 @@ async function sendInvitation(person, rawEmail) {
           window.location.origin + window.location.pathname, data.token),
       };
     }
-    renderInviteResult(person, outcome);
+    renderInviteResult(person, normalizeInviteOutcome(outcome, email,
+      window.location.origin + window.location.pathname), email);
     // Refresh the Connections list without reopening Details (the
     // accept link above is shown only once).
     await loadRequestsAndConnections();
@@ -1695,14 +1696,27 @@ async function sendInvitation(person, rawEmail) {
   }
 }
 
-function renderInviteResult(person, outcome) {
+function renderInviteResult(person, rawOutcome, fallbackEmail = "") {
   const box = $("inviteResult");
   if (!box) return;
+  // Never render undefineds from a drifted Edge Function response:
+  // unwrap { data }, accept camelCase aliases, and fall back to the
+  // email the user entered (see normalizeInviteOutcome).
+  const outcome = normalizeInviteOutcome(rawOutcome, fallbackEmail,
+    window.location.origin + window.location.pathname);
   if (outcome.email_sent) {
     box.innerHTML = `<p>${esc(t(
       outcome.email_method === "supabase_invite"
         ? "invite.emailSentSupabase" : "invite.emailSent",
       { email: outcome.email }))}</p>`;
+    return;
+  }
+  if (!outcome.accept_url) {
+    // Invitation exists but its one-time link never reached us; the
+    // token can't be recovered (only its hash is stored), so the
+    // only fix is revoke + resend. No empty input / copy buttons.
+    box.innerHTML = `<p class="message error">${esc(t(
+      "invite.linkMissing", { email: outcome.email }))}</p>`;
     return;
   }
   const mailto = mailtoLink(outcome.email,
@@ -1720,6 +1734,10 @@ function renderInviteResult(person, outcome) {
     </div>
     <p class="message" id="inviteCopyMessage" role="status"></p>`;
   $("inviteCopyBtn").addEventListener("click", async () => {
+    if (!outcome.accept_url) {
+      say("inviteCopyMessage", t("invite.copyFailed"), true);
+      return;
+    }
     try {
       await navigator.clipboard.writeText(outcome.accept_url);
       say("inviteCopyMessage", t("invite.copied"));

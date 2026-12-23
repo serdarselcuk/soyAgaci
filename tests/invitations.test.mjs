@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   validateEmail, buildAcceptUrl, parseInviteToken, mailtoLink,
-  effectiveInviteStatus, invitePreviewState, inviteErrorKey,
+  normalizeInviteOutcome, effectiveInviteStatus, invitePreviewState,
+  inviteErrorKey,
 } from "../invitations.js";
 
 test("validateEmail normalises and rejects junk", () => {
@@ -119,4 +120,42 @@ test("inviteErrorKey maps RPC errors to friendly keys", () => {
     "invite.errorAlreadyLinked");
   assert.equal(inviteErrorKey("network exploded"), null);
   assert.equal(inviteErrorKey(null), null);
+});
+
+test("normalizeInviteOutcome unwraps data and camelCase aliases", () => {
+  const outcome = normalizeInviteOutcome(
+    { data: { acceptUrl: " https://example.com/?invite=x ",
+              emailSent: true, emailMethod: "resend" } },
+    "Funda@Example.com");
+  assert.equal(outcome.accept_url, "https://example.com/?invite=x");
+  assert.equal(outcome.email_sent, true);
+  assert.equal(outcome.email_method, "resend");
+  // Missing email falls back to the address the user entered.
+  assert.equal(outcome.email, "funda@example.com");
+});
+
+test("normalizeInviteOutcome: url/link aliases and empty means missing", () => {
+  assert.equal(normalizeInviteOutcome(
+    { url: "https://example.com/a" }, "a@b.com").accept_url,
+    "https://example.com/a");
+  assert.equal(normalizeInviteOutcome(
+    { link: "https://example.com/b" }, "a@b.com").accept_url,
+    "https://example.com/b");
+  // The screenshot bug: no usable fields at all -> empty accept_url
+  // (UI shows the linkMissing error) but email still filled in.
+  const empty = normalizeInviteOutcome({}, "a@b.com");
+  assert.equal(empty.accept_url, "");
+  assert.equal(empty.email, "a@b.com");
+  assert.equal(empty.email_sent, false);
+  assert.equal(normalizeInviteOutcome(null, "a@b.com").accept_url, "");
+  assert.equal(normalizeInviteOutcome(
+    { accept_url: "  ", email_sent: "false" }, "a@b.com").email_sent, false);
+});
+
+test("normalizeInviteOutcome rebuilds the link from a bare token", () => {
+  const outcome = normalizeInviteOutcome(
+    { data: { token: "abc123" } }, "a@b.com",
+    "https://serdarselcuk.github.io/soyAgaci/");
+  assert.equal(outcome.accept_url,
+    "https://serdarselcuk.github.io/soyAgaci/?invite=abc123");
 });

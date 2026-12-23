@@ -32,6 +32,44 @@ export function mailtoLink(email, subject, body) {
     `&body=${encodeURIComponent(body)}`;
 }
 
+// Normalise an invite Edge Function / RPC outcome defensively. The
+// deployed function and client can drift in response shape (e.g. a
+// { data: { ... } } wrapper, camelCase fields, or a missing email),
+// and rendering undefineds once produced a literal "{email}", an
+// empty link input, and a Copy button that "copied" nothing. The
+// email the user typed is the fallback of last resort; if the
+// response carries a raw token but no URL, rebuild the accept link
+// from baseUrl when the caller provides one.
+export function normalizeInviteOutcome(raw, fallbackEmail = "", baseUrl = "") {
+  let body = raw && typeof raw === "object" ? { ...raw } : {};
+  while (body.data && typeof body.data === "object") {
+    const { data, ...outer } = body;
+    body = { ...outer, ...data };
+  }
+  const firstString = (...values) => {
+    for (const value of values) {
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    return "";
+  };
+  let acceptUrl = firstString(
+    body.accept_url, body.acceptUrl, body.url, body.link);
+  const token = firstString(body.token, body.invite_token, body.inviteToken);
+  if (!acceptUrl && token && baseUrl) {
+    try { acceptUrl = buildAcceptUrl(baseUrl, token); } catch { /* keep "" */ }
+  }
+  const email = validateEmail(body.email) ||
+    validateEmail(fallbackEmail) || firstString(body.email, fallbackEmail);
+  const sent = body.email_sent ?? body.emailSent;
+  return {
+    ...body,
+    email,
+    accept_url: acceptUrl,
+    email_sent: sent === true || sent === "true" || sent === 1,
+    email_method: firstString(body.email_method, body.emailMethod),
+  };
+}
+
 // Effective status: a pending invitation past its expiry is expired,
 // even though the row still says pending (expiry is lazy in the DB).
 export function effectiveInviteStatus(invite, now = Date.now()) {
