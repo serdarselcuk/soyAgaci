@@ -4,27 +4,27 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222q";
+  from "./importer.js?v=20261223r";
 import { classifyIdentifier, isAutoUsername, validateUsername }
-  from "./identifier.js?v=20261222q";
+  from "./identifier.js?v=20261223r";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222q";
-import { nodeInteraction } from "./interaction.js?v=20261222q";
+  from "./tree3d.js?v=20261223r";
+import { nodeInteraction } from "./interaction.js?v=20261223r";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222q";
+  from "./editing.js?v=20261223r";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222q";
+  from "./i18n.js?v=20261223r";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, normalizeInviteOutcome, hasUsableInviteOutcome,
          effectiveInviteStatus, invitePreviewState, inviteErrorKey }
-  from "./invitations.js?v=20261222q";
+  from "./invitations.js?v=20261223r";
 import { splitFullName, searchPersons, exactNameMatches, foldName }
-  from "./relpicker.js?v=20261222q";
+  from "./relpicker.js?v=20261223r";
 import { mergeTreeData, connectionsForPerson }
-  from "./merge.js?v=20261222q";
+  from "./merge.js?v=20261223r";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -418,9 +418,10 @@ async function loadTreeData() {
   state.persons = merged.persons;
   state.parentChild = merged.parentChild;
   state.partnerships = merged.partnerships;
-  const linkedIds = [...new Set(state.persons
-    .map((person) => person.linked_user_id)
-    .filter((id) => id && id !== state.user.id))];
+  const linkedIds = [...new Set([
+    ...state.persons.map((person) => person.linked_user_id),
+    ...state.trees.map((tree) => tree.owner_id),
+  ].filter((id) => id && id !== state.user.id))];
   if (linkedIds.length) {
     const { data: linkedProfiles } = await supabase
       .from("profiles").select("id, username, display_name")
@@ -533,6 +534,7 @@ async function refresh() {
   await loadTreeData();
   renderAll();
   maybeShowChooseUsername();
+  maybeShowAdopt();
 }
 
 // Invited users arrive with an auto-generated username (user_<hex>).
@@ -554,6 +556,71 @@ function maybeShowChooseUsername() {
   $("cuMessage").textContent = "";
   dialog.showModal();
   $("cuUsername").focus();
+}
+
+// An invited user who accepted is linked to a persona in the
+// inviter's tree but has no tree of their own. After login, offer to
+// adopt that family tree: their own tree is created with them in it,
+// connected at their persona, so the family merges into their tree.
+// Once per session; "just look around" asks again next login.
+let adoptPromptShown = false;
+let adoptCandidate = null;
+function maybeShowAdopt() {
+  if (!isLive || !state.user || adoptPromptShown) return;
+  if (ownTree()) return;
+  if ($("chooseUsernameDialog")?.open) return; // username step first
+  if (state.inviteToken && state.invitePreview?.status === "pending") return;
+  const persona = state.persons.find((p) =>
+    p.linked_user_id === state.user.id &&
+    p.tree_id !== ownTree()?.id);
+  if (!persona) return;
+  const tree = state.trees.find((tr) => tr.id === persona.tree_id);
+  if (!tree || tree.owner_id === state.user.id) return;
+  const dialog = $("adoptDialog");
+  if (!dialog || dialog.open) return;
+  adoptPromptShown = true;
+  adoptCandidate = { tree, persona };
+  const inviter = state.profilesById[tree.owner_id];
+  $("adoptIntro").textContent = t("adopt.intro", {
+    inviter: inviter?.display_name || `@${inviter?.username || ""}`,
+    name: fullName(persona), tree: tree.name });
+  $("adoptMessage").textContent = "";
+  dialog.showModal();
+}
+
+async function adoptInvitedTree() {
+  if (!adoptCandidate) return;
+  const { tree, persona } = adoptCandidate;
+  $("adoptYes").disabled = true;
+  try {
+    const { data, error } = await supabase.rpc("adopt_invited_tree", {
+      p_tree_id: tree.id, p_person_id: persona.id,
+      p_tree_name: t("adopt.treeName",
+        { surname: persona.last_name || persona.first_name }),
+    });
+    if (error) {
+      if (error.code === "PGRST202" ||
+          /adopt_invited_tree|schema cache|not find/i.test(
+            error.message || "")) {
+        throw new Error(t("adopt.notSetUp"));
+      }
+      throw error;
+    }
+    $("adoptDialog").close();
+    adoptCandidate = null;
+    await refresh();
+    const own = ownTree();
+    if (own) {
+      state.currentTree = own;
+      await loadTreeData();
+      renderAll();
+    }
+    treeToast(t("adopt.done"));
+  } catch (err) {
+    $("adoptMessage").textContent = err.message;
+  } finally {
+    $("adoptYes").disabled = false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1078,7 +1145,12 @@ function openPersonDetails(personId) {
   const personConnections = connectionsForPerson(
     state.connections, person._mergedPersonIds || [personId]);
   const sourceTree = state.trees.find((t) => t.id === person.tree_id);
+  const linkedProfile = person.linked_user_id &&
+      person.linked_user_id !== state.user?.id
+    ? state.profilesById[person.linked_user_id] : null;
   const connectionSection = `
+    ${linkedProfile ? `<p class="conflict-note">${esc(t(
+      "conn.connectedUser", { username: linkedProfile.username }))}</p>` : ""}
     ${person.tree_id !== state.currentTree?.id && sourceTree
       ? `<p class="conflict-note">${esc(t("conn.fromTree",
           { tree: sourceTree.name }))}</p>` : ""}
@@ -2089,7 +2161,7 @@ function renderPeople() {
   $("peopleList").innerHTML = state.persons.length
     ? state.persons.map((p) => `<li class="person-row" data-person="${p.id}"
         title="${esc(t("people.openDetails"))}">${avatarHtml(p)}
-        <span><strong>${esc(fullName(p))}</strong>${p.linked_user_id === state.user?.id ? ` <span class="you-badge">${esc(t("me.youBadge"))}</span>` : ""}${p.tree_id !== state.currentTree?.id ? ` <span class="you-badge">🔗 ${esc(state.trees.find((tr) => tr.id === p.tree_id)?.name || "")}</span>` : ""}
+        <span><strong>${esc(fullName(p))}</strong>${p.linked_user_id === state.user?.id ? ` <span class="you-badge">${esc(t("me.youBadge"))}</span>` : ""}${p.tree_id !== state.currentTree?.id ? ` <span class="you-badge">🔗 ${esc(state.trees.find((tr) => tr.id === p.tree_id)?.name || "")}</span>` : ""}${p.linked_user_id && p.linked_user_id !== state.user?.id && state.profilesById[p.linked_user_id] ? ` <span class="you-badge">👤 @${esc(state.profilesById[p.linked_user_id].username)}</span>` : ""}
         <small>${esc([formatDate(p.birth_date), p.birth_place].filter(Boolean).join(" · ") || "—")}</small></span></li>`).join("")
     : `<li class="muted">${esc(t("people.nobodyYet"))}</li>`;
   document.querySelectorAll("[data-person]").forEach((li) =>
@@ -3488,8 +3560,13 @@ function wire() {
       $("newPersonSubmit").disabled = false;
     }
   });
-  $("cuSkip").addEventListener("click",
-    () => $("chooseUsernameDialog").close());
+  $("cuSkip").addEventListener("click", () => {
+    $("chooseUsernameDialog").close();
+    maybeShowAdopt();
+  });
+  $("adoptLater").addEventListener("click",
+    () => $("adoptDialog").close());
+  $("adoptYes").addEventListener("click", adoptInvitedTree);
   $("chooseUsernameForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const username = validateUsername($("cuUsername").value);
@@ -3508,6 +3585,7 @@ function wire() {
       $("chooseUsernameDialog").close();
       treeToast(t("username.saved", { username }));
       renderAll();
+      maybeShowAdopt();
     } catch (err) {
       $("cuMessage").textContent =
         err.code === "23505" || /duplicate|unique/i.test(err.message || "")
