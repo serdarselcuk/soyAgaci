@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title data-i18n="app.title">Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261222g" />
+  <link rel="stylesheet" href="styles.css?v=20261222j" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -26,6 +26,14 @@
     </div>
   </header>
 
+  <!-- Boot state: visible until app.js renders a view, so a failed or
+       hung startup never leaves a header-only page. -->
+  <div id="bootLoading" class="boot-loading" role="status">
+    <span data-i18n="app.loading">Loading…</span>
+  </div>
+  <div id="bootError" class="boot-error" role="alert" hidden></div>
+  <noscript><div class="boot-error">This app needs JavaScript enabled. / Bu uygulama için JavaScript gerekli.</div></noscript>
+
   <div id="demoBanner" class="demo-banner" data-i18n-html="demo.banner" hidden></div>
 
   <!-- Email invitation landing (?invite=token) -->
@@ -38,36 +46,40 @@
       <p class="muted" data-i18n="auth.intro"></p>
 
       <div class="tabs" role="tablist">
-        <button id="tabLogin" class="tab active" type="button" data-i18n="auth.loginTab">I have an account</button>
-        <button id="tabSignup" class="tab" type="button" data-i18n="auth.signupTab">I'm new here</button>
+        <button id="tabLogin" class="tab active" type="button" role="tab"
+                aria-selected="true" data-i18n="auth.loginTab">I have an account</button>
+        <button id="tabSignup" class="tab" type="button" role="tab"
+                aria-selected="false" data-i18n="auth.signupTab">I'm new here</button>
       </div>
 
-      <form id="authForm">
+      <form id="authForm" novalidate>
         <label id="displayNameField" hidden><span data-i18n="auth.displayName">Display name</span>
-          <input id="displayName" autocomplete="name" data-i18n-placeholder="auth.displayNamePlaceholder" placeholder="e.g. Serdar Selçuk" />
+          <input id="displayName" name="display-name" autocomplete="off" disabled data-i18n-placeholder="auth.displayNamePlaceholder" placeholder="e.g. Serdar Selçuk" />
         </label>
         <label id="usernameField" hidden><span data-i18n="auth.username">Username</span>
-          <input id="username" autocomplete="username" pattern="[A-Za-z0-9_]{3,30}"
+          <input id="username" name="new-username" autocomplete="off" disabled pattern="[A-Za-z0-9_]{3,30}"
                  data-i18n-placeholder="auth.usernamePlaceholder" placeholder="letters, numbers, _ (3–30)" />
           <small class="muted" data-i18n="auth.usernameHint"></small>
         </label>
         <label><span id="emailLabel">Email or username</span>
-          <input id="email" type="text" required autocomplete="username"
+          <input id="email" name="identifier" type="text" required autocomplete="username"
                  placeholder="you@example.com or your_username" />
         </label>
         <label><span data-i18n="auth.password">Password</span>
           <span class="password-wrap">
-            <input id="password" type="password" required minlength="8"
+            <input id="password" name="password" type="password" required
                    autocomplete="current-password" />
-            <button type="button" class="password-toggle" data-toggle-password="password"
+            <button class="password-toggle" type="button"
+                    data-toggle-password="password"
                     aria-label="Show password">👁</button>
           </span>
         </label>
         <label id="confirmPasswordField" hidden><span data-i18n="auth.confirmPassword">Re-enter password</span>
           <span class="password-wrap">
-            <input id="confirmPassword" type="password" minlength="8"
-                   autocomplete="new-password" />
-            <button type="button" class="password-toggle" data-toggle-password="confirmPassword"
+            <input id="confirmPassword" name="confirm-password" type="password"
+                   autocomplete="off" disabled />
+            <button class="password-toggle" type="button"
+                    data-toggle-password="confirmPassword"
                     aria-label="Show password">👁</button>
           </span>
         </label>
@@ -76,18 +88,19 @@
         <p id="authMessage" class="message" role="status"></p>
       </form>
 
-      <form id="resetForm" hidden>
+      <form id="resetForm" novalidate hidden>
         <h2 data-i18n="auth.resetTitle">Set a new password</h2>
         <p class="muted" data-i18n="auth.resetIntro"></p>
         <label><span data-i18n="auth.newPassword">New password</span>
           <span class="password-wrap">
-            <input id="newPassword" type="password" required minlength="8"
+            <input id="newPassword" name="new-password" type="password" required minlength="8"
                    autocomplete="new-password" />
-            <button type="button" class="password-toggle" data-toggle-password="newPassword"
+            <button class="password-toggle" type="button"
+                    data-toggle-password="newPassword"
                     aria-label="Show password">👁</button>
           </span>
         </label>
-        <button class="primary" type="submit" data-i18n="auth.savePassword">Save new password</button>
+        <button class="primary" type="submit" id="resetSubmit">Save new password</button>
         <p id="resetMessage" class="message" role="status"></p>
       </form>
     </section>
@@ -171,9 +184,10 @@
         <div id="treeStage" class="tree-stage"></div>
         <div id="treeToast" class="tree-toast" role="status" hidden></div>
         <div id="nodeMenu" class="node-menu" role="menu" hidden>
-          <button type="button" role="menuitem" id="menuChildren"></button>
-          <button type="button" role="menuitem" id="menuParents"></button>
-          <button type="button" role="menuitem" id="menuDetails" data-i18n="menu.openDetails">Open details</button>
+          <button id="menuChildren" type="button" role="menuitem"></button>
+          <button id="menuParents" type="button" role="menuitem"></button>
+          <button id="menuDetails" type="button" role="menuitem"
+                  data-i18n="menu.openDetails">Open details</button>
         </div>
         <p id="treeNotice" class="message" role="status"></p>
         <div id="treeCanvas" class="tree-canvas" hidden></div>
@@ -340,7 +354,27 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261222g"></script>
-  <script type="module" src="app.js?v=20261222g"></script>
+  <script src="config.js?v=20261222j"></script>
+  <script>
+    // Last-resort boot watchdog: if the module app hasn't rendered a
+    // view within 8s (CDN/module failure, hung network), replace the
+    // loading text with an explanation + reload instead of silence.
+    window.__soyBootTimer = setTimeout(function () {
+      if (window.__soyBooted) return;
+      var tr = (navigator.language || "").toLowerCase().indexOf("tr") === 0;
+      var el = document.getElementById("bootLoading");
+      if (!el) return;
+      el.className = "boot-error";
+      el.textContent = tr
+        ? "Uygulama yüklenemedi. Bağlantınızı kontrol edip sayfayı yenileyin. "
+        : "The app couldn't load. Check your connection, then reload. ";
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = tr ? "Sayfayı yenile" : "Reload";
+      btn.onclick = function () { location.reload(); };
+      el.appendChild(btn);
+    }, 8000);
+  </script>
+  <script type="module" src="app.js?v=20261222j"></script>
 </body>
 </html>

@@ -4,21 +4,22 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261222g";
-import { classifyIdentifier } from "./identifier.js?v=20261222g";
+  from "./importer.js?v=20261222j";
+import { classifyIdentifier } from "./identifier.js?v=20261222j";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261222g";
-import { nodeInteraction } from "./interaction.js?v=20261222g";
+  from "./tree3d.js?v=20261222j";
+import { nodeInteraction } from "./interaction.js?v=20261222j";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261222g";
+  from "./editing.js?v=20261222j";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261222g";
+  from "./i18n.js?v=20261222j";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
-         mailtoLink, effectiveInviteStatus, invitePreviewState }
-  from "./invitations.js?v=20261222g";
+         mailtoLink, effectiveInviteStatus, invitePreviewState,
+         inviteErrorKey }
+  from "./invitations.js?v=20261222j";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -49,7 +50,8 @@ const state = {
   profilesById: {}, changePhotoUrls: {},
   inviteToken: null, invitePreview: null, inviteMessage: "",
   recipient: null, accepting: null,
-  authMode: "login", photoUrls: {}, photoNotice: "",
+  authMode: "login", authSubmitting: false, resetSubmitting: false,
+  photoUrls: {}, photoNotice: "",
   expanded: new Set(), expandedParents: new Set(), expandAll: false,
   expandedTreeId: null, expansionKey: null, activeView: "tree",
   selectedPersonId: null, detailsOpen: false, detailsPersonId: null,
@@ -63,12 +65,61 @@ function say(id, text, isError = false) {
 }
 const appSay = (text, e) => say("appMessage", text, e);
 
+// --- Boot hardening --------------------------------------------------------
+// Both views start hidden; if startup fails or hangs the user must see
+// an explanation + reload, never a header-only page. index.html shows
+// #bootLoading by default and runs an 8s watchdog for module-load
+// failures; markBooted() (called whenever a view renders) clears both.
+function markBooted() {
+  window.__soyBooted = true;
+  if (window.__soyBootTimer) clearTimeout(window.__soyBootTimer);
+  const loading = $("bootLoading");
+  if (loading) loading.hidden = true;
+}
+function showBootError(error) {
+  console.error("Boot error:", error);
+  markBooted();
+  const banner = $("bootError");
+  if (banner) {
+    banner.innerHTML =
+      `${esc(t("app.bootError", { detail: error?.message || String(error) }))}
+       <button type="button" id="bootReloadBtn">${esc(t("app.reload"))}</button>`;
+    banner.hidden = false;
+    $("bootReloadBtn")?.addEventListener("click", () => location.reload());
+  }
+  // Always leave a usable view on screen.
+  $("authView").hidden = Boolean(state.user);
+  $("appView").hidden = !state.user;
+}
+function withTimeout(promise, ms, label) {
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(
+      () => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms)),
+  ]);
+}
+
 // --- Language preference ---------------------------------------------------
 // Resolution: profile preference > localStorage > browser language.
 // localStorage always persists the choice; logged-in users also save it
 // to profiles.preferred_language (best effort: the UI keeps working
 // before supabase/language-preference.sql has been run).
 const LANG_KEY = "soyAgaciLanguage";
+// Remember the last used login identifier (email/username only, never
+// the password) so a refresh doesn't leave an empty identifier next
+// to a password-manager-filled password.
+const IDENTIFIER_KEY = "soyAgaciIdentifier";
+function rememberIdentifier(identifier) {
+  try { localStorage.setItem(IDENTIFIER_KEY, identifier); } catch {}
+}
+function prefillIdentifier() {
+  const field = $("email");
+  if (!field || field.value) return;
+  try {
+    const saved = localStorage.getItem(IDENTIFIER_KEY);
+    if (saved) field.value = saved;
+  } catch {}
+}
 const storedLanguage = () => {
   try { return localStorage.getItem(LANG_KEY); } catch { return null; }
 };
@@ -90,6 +141,7 @@ function applyLanguage(language, { rerender = true } = {}) {
     importName.value = t("import.defaultTreeName");
   }
   setAuthMode(state.authMode);
+  updateResetSubmit();
   if (!rerender) return;
   const wasEditing = state.detailsOpen &&
     document.getElementById("detailsEditForm") &&
@@ -450,6 +502,7 @@ function renderSession() {
   $("authView").hidden = Boolean(state.user);
   $("appView").hidden = !state.user;
   $("demoBanner").hidden = isLive;
+  markBooted();
 }
 
 function renderTrees() {
@@ -1082,7 +1135,7 @@ function openPersonDetails(personId) {
   $("detailsToggleChildren").addEventListener("click", () =>
     applyInteraction({ type: "key-children" }));
   $("detailsToggleParents").addEventListener("click", () =>
-    applyInteraction({ type: "parents",
+    applyInteraction({ type: "key-parents",
                        personId: state.selectedPersonId }));
   document.querySelectorAll("[data-fly]").forEach((b) =>
     b.addEventListener("click", () => flyToPerson(b.dataset.fly)));
@@ -2471,14 +2524,28 @@ async function loadInvitePreview() {
   }
   state.invitePreview = data;
   // Dead links shouldn't follow the user around; keep the preview so
-  // the banner can explain, but drop the stored token.
-  if (invitePreviewState(data, { loggedIn: Boolean(state.user) }) !==
-        "accept" &&
-      invitePreviewState(data, { loggedIn: Boolean(state.user) }) !==
-        "login") {
+  // the banner can explain, but drop the stored token. Live states
+  // (incl. inviter/mismatch — the token is still needed after logout
+  // or to copy the link again) keep it.
+  if (["invalid", "expired", "already"].includes(
+        invitePreviewState(data, inviteViewOptions()))) {
     try { sessionStorage.removeItem(INVITE_TOKEN_KEY); } catch {}
   }
   renderInviteBanner();
+}
+
+// Banner-state inputs for the current session. is_inviter falls back
+// to a username comparison so the inviter trap is fixed even before
+// the updated preview RPC is deployed.
+function inviteViewOptions() {
+  const preview = state.invitePreview;
+  const username = state.profile?.username;
+  return {
+    loggedIn: Boolean(state.user),
+    settingPassword: !$("resetForm")?.hidden,
+    isInviter: preview?.is_inviter ??
+      (Boolean(username) && username === preview?.inviter_username),
+  };
 }
 
 function renderInviteBanner() {
@@ -2486,27 +2553,39 @@ function renderInviteBanner() {
   if (!banner) return;
   const preview = state.invitePreview;
   if (!preview && !state.inviteMessage) { banner.hidden = true; return; }
-  // Mid set-password (Supabase invite email): explain, don't offer
-  // accept until the password step is done and we're in the app.
-  const settingPassword = !$("resetForm")?.hidden;
-  const view = invitePreviewState(preview,
-    { loggedIn: Boolean(state.user) && !settingPassword });
+  const view = invitePreviewState(preview, inviteViewOptions());
   const inviter = preview?.inviter_name || preview?.inviter_username || "";
+  const bannerText = `<p>${esc(t("invite.bannerText", {
+      inviter, username: preview?.inviter_username || "",
+      person: preview?.person_name || "", tree: preview?.tree_name || "",
+    }))}</p>`;
   let body = "";
   if (view === "invalid") body = `<p>${esc(t("invite.invalid"))}</p>`;
   else if (view === "expired") body = `<p>${esc(t("invite.expired"))}</p>`;
   else if (view === "already") {
     body = `<p>${esc(t("invite.alreadyAnswered"))}</p>`;
+  } else if (view === "inviter") {
+    // The inviter opened their own link: never offer Accept (it can
+    // only fail); let them copy the link again to re-share it.
+    body = `<p>${esc(t("invite.bannerInviter",
+      { person: preview.person_name || "" }))}</p>`;
+  } else if (view === "mismatch") {
+    body = bannerText + `<p>${esc(t("invite.bannerMismatch", {
+      account: state.user?.email ||
+        (state.profile?.username ? `@${state.profile.username}` : ""),
+    }))}</p>`;
+  } else if (view === "setPassword") {
+    // Mid set-password (Supabase invite email): explain, don't offer
+    // accept until the password step is done and we're in the app.
+    body = bannerText + `<p>${esc(t("invite.bannerSetPassword"))}</p>`;
   } else {
-    body = `<p>${esc(t("invite.bannerText", {
-        inviter, username: preview.inviter_username || "",
-        person: preview.person_name || "", tree: preview.tree_name || "",
-      }))}</p>` +
+    body = bannerText +
       (view === "login"
         ? `<p>${esc(t("invite.bannerLogin"))}</p>` : "");
   }
   banner.innerHTML = `<div class="invite-card">
-      <h2>${esc(t("invite.bannerTitle"))}</h2>
+      <h2>${esc(t(view === "inviter"
+        ? "invite.bannerTitleInviter" : "invite.bannerTitle"))}</h2>
       ${body}
       ${state.inviteMessage
         ? `<p class="message error">${esc(state.inviteMessage)}</p>` : ""}
@@ -2516,6 +2595,12 @@ function renderInviteBanner() {
             ${esc(t("invite.accept"))}</button>
           <button class="danger" id="inviteDeclineBtn" type="button">
             ${esc(t("invite.decline"))}</button>` : ""}
+        ${view === "inviter" && state.inviteToken ? `
+          <button class="primary" id="inviteCopyAgainBtn" type="button">
+            ${esc(t("invite.copyLink"))}</button>` : ""}
+        ${view === "mismatch" || view === "setPassword" ? `
+          <button class="primary" id="inviteLogoutBtn" type="button">
+            ${esc(t("invite.logoutContinue"))}</button>` : ""}
         <button id="inviteDismissBtn" type="button">
           ${esc(t("invite.dismiss"))}</button>
       </div>
@@ -2524,6 +2609,30 @@ function renderInviteBanner() {
   $("inviteAcceptBtn")?.addEventListener("click", acceptInvitation);
   $("inviteDeclineBtn")?.addEventListener("click", declineInvitation);
   $("inviteDismissBtn")?.addEventListener("click", clearInvite);
+  $("inviteLogoutBtn")?.addEventListener("click", logoutAndContinueInvite);
+  $("inviteCopyAgainBtn")?.addEventListener("click", async (e) => {
+    const url = buildAcceptUrl(
+      window.location.origin + window.location.pathname,
+      state.inviteToken);
+    try {
+      await navigator.clipboard.writeText(url);
+      e.target.textContent = t("invite.copied");
+    } catch {
+      state.inviteMessage = t("invite.copyFailed");
+      renderInviteBanner();
+    }
+  });
+}
+
+// Wrong account (or stuck mid set-password): sign out but KEEP the
+// pending token, then show signup — the invitee is usually new.
+async function logoutAndContinueInvite() {
+  state.inviteMessage = "";
+  await logout();
+  $("resetForm").hidden = true;
+  $("authForm").hidden = false;
+  setAuthMode("signup");
+  await loadInvitePreview();
 }
 
 async function acceptInvitation() {
@@ -2549,7 +2658,11 @@ async function acceptInvitation() {
       ? "invite.acceptedConnected" : "invite.accepted",
       { person: data.person_name }));
   } catch (e) {
-    state.inviteMessage = e.message;
+    const key = inviteErrorKey(e.message);
+    // Refresh the preview so the banner flips to the right state
+    // (e.g. mismatch) instead of offering Accept again.
+    await loadInvitePreview();
+    state.inviteMessage = key ? t(key) : e.message;
     renderInviteBanner();
   }
 }
@@ -2562,7 +2675,11 @@ async function declineInvitation() {
     clearInvite();
     appSay(t("invite.declined"));
   } catch (e) {
-    state.inviteMessage = e.message;
+    const key = inviteErrorKey(e.message);
+    // Refresh the preview so the banner flips to the right state
+    // (e.g. mismatch) instead of offering Accept again.
+    await loadInvitePreview();
+    state.inviteMessage = key ? t(key) : e.message;
     renderInviteBanner();
   }
 }
@@ -2570,22 +2687,59 @@ async function declineInvitation() {
 // ---------------------------------------------------------------------------
 // Auth
 // ---------------------------------------------------------------------------
+function updateAuthSubmit() {
+  const busy = state.authSubmitting;
+  const submit = $("authSubmit");
+  submit.disabled = busy;
+  submit.textContent = busy
+    ? t(state.authMode === "signup"
+        ? "auth.creatingAccount" : "auth.loggingIn")
+    : t(state.authMode === "signup" ? "auth.signup" : "auth.login");
+  $("authForm").setAttribute("aria-busy", String(busy));
+  $("tabLogin").disabled = busy;
+  $("tabSignup").disabled = busy;
+  $("forgotPassword").disabled = busy;
+}
+
+function updateResetSubmit() {
+  const busy = state.resetSubmitting;
+  const submit = $("resetSubmit");
+  if (!submit) return;
+  submit.disabled = busy;
+  submit.textContent = t(busy ? "auth.savingPassword" : "auth.savePassword");
+  $("resetForm").setAttribute("aria-busy", String(busy));
+}
+
 function setAuthMode(mode) {
   state.authMode = mode;
   $("tabLogin").classList.toggle("active", mode === "login");
   $("tabSignup").classList.toggle("active", mode === "signup");
+  $("tabLogin").setAttribute("aria-selected", String(mode === "login"));
+  $("tabSignup").setAttribute("aria-selected", String(mode === "signup"));
   $("displayNameField").hidden = mode !== "signup";
   $("usernameField").hidden = mode !== "signup";
+  // Hidden signup fields must not compete for autofill: in login mode
+  // they are disabled with autocomplete off, so password managers fill
+  // the visible identifier + password pair only.
+  $("displayName").disabled = mode !== "signup";
+  $("username").disabled = mode !== "signup";
+  $("displayName").autocomplete = mode === "signup" ? "name" : "off";
+  $("username").autocomplete = mode === "signup" ? "username" : "off";
   $("confirmPasswordField").hidden = mode !== "signup";
   $("confirmPassword").required = mode === "signup";
+  $("confirmPassword").disabled = mode !== "signup";
+  $("confirmPassword").autocomplete =
+    mode === "signup" ? "new-password" : "off";
   if (mode !== "signup") $("confirmPassword").value = "";
-  $("authSubmit").textContent = t(mode === "signup" ? "auth.signup" : "auth.login");
+  updateAuthSubmit();
   $("forgotPassword").hidden = mode !== "login";
   // Login: one identifier field (email OR username). Signup: email.
   $("emailLabel").textContent =
     t(mode === "signup" ? "auth.email" : "auth.emailOrUsername");
   $("email").type = mode === "signup" ? "email" : "text";
+  $("email").name = mode === "signup" ? "email" : "identifier";
   $("email").autocomplete = mode === "signup" ? "email" : "username";
+  if (mode === "login") prefillIdentifier();
   $("email").placeholder = t(mode === "signup"
     ? "auth.emailPlaceholder" : "auth.identifierPlaceholder");
   $("password").autocomplete =
@@ -2593,7 +2747,10 @@ function setAuthMode(mode) {
 }
 
 async function loginWithUsername(username, password) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
   let res;
+  let body;
   try {
     res = await fetch(`${config.supabaseUrl}/functions/v1/login`, {
       method: "POST",
@@ -2603,14 +2760,25 @@ async function loginWithUsername(username, password) {
         Authorization: `Bearer ${config.supabaseAnonKey}`,
       },
       body: JSON.stringify({ identifier: username, password }),
+      signal: controller.signal,
     });
-  } catch {
+    if (res.status !== 404) {
+      body = await res.json().catch((e) => {
+        if (e?.name === "AbortError") throw e;
+        return null;
+      });
+    }
+  } catch (e) {
+    if (e?.name === "AbortError") {
+      throw new Error(t("auth.usernameLoginTimedOut"));
+    }
     throw new Error(t("auth.usernameLoginUnavailable"));
+  } finally {
+    clearTimeout(timer);
   }
   if (res.status === 404) {
     throw new Error(t("auth.usernameLoginUnavailable"));
   }
-  const body = await res.json().catch(() => null);
   if (!res.ok || !body?.access_token) {
     if (res.status === 401) throw new Error(t("auth.invalidCredentials"));
     throw new Error(t("auth.usernameLoginUnavailable"));
@@ -2623,17 +2791,58 @@ async function loginWithUsername(username, password) {
   return data.user;
 }
 
+function authValidationError(identifier, password) {
+  // The forms use novalidate: native bubbles can block submit before
+  // this handler runs (including for a stale, hidden username value),
+  // which looks like a dead Log in button. Validate explicitly here.
+  const signup = state.authMode === "signup";
+  if (!identifier) {
+    return { key: signup ? "auth.emailRequired" : "auth.identifierRequired",
+             field: "email" };
+  }
+  const id = classifyIdentifier(identifier);
+  if (signup && (id.kind !== "email" || !id.valid)) {
+    return { key: "auth.emailInvalid", field: "email" };
+  }
+  if (!signup && !id.valid) {
+    return { key: "auth.identifierInvalid", field: "email" };
+  }
+  if (signup) {
+    const username = $("username").value.trim();
+    if (username && !/^[A-Za-z0-9_]{3,30}$/.test(username)) {
+      return { key: "auth.usernameInvalid", field: "username" };
+    }
+  }
+  if (!password) return { key: "auth.passwordRequired", field: "password" };
+  // Minimum length is a signup rule only. Existing accounts may have
+  // shorter passwords, so login accepts any non-empty password.
+  if (signup && password.length < 8) {
+    return { key: "auth.passwordTooShort", field: "password" };
+  }
+  if (signup && $("confirmPassword").value !== password) {
+    return { key: "auth.passwordMismatch", field: "confirmPassword" };
+  }
+  return null;
+}
+
 async function handleAuth(event) {
   event.preventDefault();
+  if (state.authSubmitting) return;
   say("authMessage", "");
   const identifier = $("email").value.trim();
   const password = $("password").value;
-  if (state.authMode === "signup" &&
-      $("confirmPassword").value !== password) {
-    say("authMessage", t("auth.passwordMismatch"), true);
-    $("confirmPassword").focus();
+  const invalid = authValidationError(identifier, password);
+  if (invalid) {
+    say("authMessage", t(invalid.key), true);
+    $(invalid.field)?.focus();
     return;
   }
+  if (isLive && !supabase) {
+    say("authMessage", t("auth.connectionNotReady"), true);
+    return;
+  }
+  state.authSubmitting = true;
+  updateAuthSubmit();
   try {
     if (!isLive) {
       if (state.authMode === "signup" || !demo) {
@@ -2642,6 +2851,7 @@ async function handleAuth(event) {
         demoSave(demo);
       }
       state.user = demo.user;
+      rememberIdentifier(identifier);
       await refresh();
       return;
     }
@@ -2655,6 +2865,7 @@ async function handleAuth(event) {
       });
       if (error) throw error;
       if (!data.session) {
+        rememberIdentifier(identifier);
         say("authMessage", t("auth.createdConfirm"));
         setAuthMode("login");
         return;
@@ -2663,7 +2874,6 @@ async function handleAuth(event) {
     } else {
       const id = classifyIdentifier(identifier);
       if (id.kind === "username") {
-        if (!id.valid) throw new Error(t("auth.invalidCredentials"));
         state.user = await loginWithUsername(id.value, password);
       } else {
         const { data, error } = await supabase.auth.signInWithPassword(
@@ -2672,9 +2882,15 @@ async function handleAuth(event) {
         state.user = data.user;
       }
     }
+    rememberIdentifier(identifier);
     await refresh();
     await loadInvitePreview();
-  } catch (e) { say("authMessage", e.message, true); }
+  } catch (e) {
+    say("authMessage", e?.message || String(e), true);
+  } finally {
+    state.authSubmitting = false;
+    updateAuthSubmit();
+  }
 }
 
 async function handleForgotPassword() {
@@ -2685,6 +2901,9 @@ async function handleForgotPassword() {
   const email = id.value;
   if (!isLive) {
     return say("authMessage", t("auth.forgotDemo"), true);
+  }
+  if (!supabase) {
+    return say("authMessage", t("auth.connectionNotReady"), true);
   }
   try {
     // Supabase emails a one-time, expiring link back to this page. The
@@ -2699,18 +2918,38 @@ async function handleForgotPassword() {
 }
 
 function showResetForm() {
+  markBooted();
   $("authView").hidden = false;
   $("appView").hidden = true;
   $("authForm").hidden = true;
   $("resetForm").hidden = false;
+  updateResetSubmit();
+  renderInviteBanner();
 }
 
 async function handleResetPassword(event) {
   event.preventDefault();
+  if (state.resetSubmitting) return;
+  say("resetMessage", "");
+  const password = $("newPassword").value;
+  if (!password) {
+    say("resetMessage", t("auth.passwordRequired"), true);
+    $("newPassword")?.focus();
+    return;
+  }
+  if (password.length < 8) {
+    say("resetMessage", t("auth.passwordTooShort"), true);
+    $("newPassword")?.focus();
+    return;
+  }
+  if (!supabase) {
+    say("resetMessage", t("auth.connectionNotReady"), true);
+    return;
+  }
+  state.resetSubmitting = true;
+  updateResetSubmit();
   try {
-    const { data, error } = await supabase.auth.updateUser({
-      password: $("newPassword").value,
-    });
+    const { data, error } = await supabase.auth.updateUser({ password });
     if (error) throw error;
     state.user = data.user;
     $("resetForm").hidden = true;
@@ -2719,7 +2958,12 @@ async function handleResetPassword(event) {
     await refresh();
     appSay(t("auth.passwordUpdated"));
     await loadInvitePreview();
-  } catch (e) { say("resetMessage", e.message, true); }
+  } catch (e) {
+    say("resetMessage", e?.message || String(e), true);
+  } finally {
+    state.resetSubmitting = false;
+    updateResetSubmit();
+  }
 }
 
 async function logout() {
@@ -2731,8 +2975,19 @@ async function logout() {
   $("personDetails").hidden = true;
   state.user = null; state.profile = null; state.trees = [];
   state.currentTree = null;
+  $("password").value = "";
   renderAll();
-  renderInviteBanner();
+  prefillIdentifier();
+  // A pending invitation survives logout (token stays in
+  // sessionStorage; only Dismiss/accept/decline clears it). Refetch
+  // the preview as signed-out so the banner shows the login state,
+  // and default to signup — the invitee is usually new.
+  if (state.inviteToken) {
+    setAuthMode("signup");
+    await loadInvitePreview();
+  } else {
+    renderInviteBanner();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2949,36 +3204,48 @@ function wire() {
 }
 
 async function init() {
-  captureInviteToken();
-  wire();
-  applyLanguage(getLanguage(), { rerender: false });
-  setAuthMode("login");
-  if (isLive) {
-    const { createClient } = await import(
-      "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
-    supabase = createClient(config.supabaseUrl, config.supabaseAnonKey);
-    const { data } = await supabase.auth.getSession();
-    state.user = data.session?.user || null;
-    supabase.auth.onAuthStateChange((event, session) => {
-      state.user = session?.user || null;
-      if (event === "PASSWORD_RECOVERY") { showResetForm(); return; }
-      if (!state.user) renderAll();
-    });
-    if (window.location.hash.includes("type=recovery") ||
-        window.location.hash.includes("type=invite")) showResetForm();
-  } else if (demo?.user) {
-    state.user = demo.user;
+  try {
+    captureInviteToken();
+    try { wire(); }
+    catch (e) { showBootError(e); } // keep booting; banner explains
+    applyLanguage(getLanguage(), { rerender: false });
+    // Arriving via an invite link: the invitee is usually new.
+    setAuthMode(state.inviteToken ? "signup" : "login");
+    if (isLive) {
+      const { createClient } = await withTimeout(import(
+        "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm"),
+        10000, "Loading the Supabase library");
+      supabase = createClient(config.supabaseUrl, config.supabaseAnonKey);
+      const { data, error } = await withTimeout(
+        supabase.auth.getSession(), 10000, "Checking your session");
+      if (error) throw error;
+      state.user = data.session?.user || null;
+      supabase.auth.onAuthStateChange((event, session) => {
+        state.user = session?.user || null;
+        if (event === "PASSWORD_RECOVERY") { showResetForm(); return; }
+        if (!state.user) renderAll();
+      });
+      if (window.location.hash.includes("type=recovery") ||
+          window.location.hash.includes("type=invite")) showResetForm();
+    } else if (demo?.user) {
+      state.user = demo.user;
+    }
+    if (state.user && !$("resetForm").hidden) {
+      renderSession();
+      showResetForm();
+    } else if (state.user) {
+      try { await refresh(); }
+      catch (e) { appSay(e.message, true); renderAll(); }
+    } else {
+      renderAll();
+    }
+    try { await loadInvitePreview(); }
+    catch (e) { console.warn("Invitation preview failed:", e); }
+  } catch (e) {
+    // CDN import / session check / language / render failure: surface
+    // it with a reload button and a visible view, never header-only.
+    showBootError(e);
   }
-  if (state.user && !$("resetForm").hidden) {
-    renderSession();
-    showResetForm();
-  } else if (state.user) {
-    try { await refresh(); }
-    catch (e) { appSay(e.message, true); renderAll(); }
-  } else {
-    renderAll();
-  }
-  await loadInvitePreview();
 }
 
 init();

@@ -848,7 +848,7 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
     if (moved > 6 || dt > 450) return; // drag / orbit, not a click
     const personId = pick(e.clientX, e.clientY);
     if (button === 2) {
-      // Right-click: parents toggle on a node; empty space does nothing
+      // Right-click: context menu on a node; empty space does nothing
       // (right-drag pan must never deselect by accident).
       if (personId) onNodeGesture?.({ type: "context", personId,
                                       x: e.clientX, y: e.clientY });
