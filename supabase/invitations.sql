@@ -8,6 +8,8 @@
 -- (Also folded into schema.sql for fresh installs.)
 -- Run supabase/change-requests.sql first (this file extends its
 -- shares_connection / guard functions).
+-- Afterwards run supabase/invitation-recovery.sql so an invitee who
+-- lost the link can still accept just by logging in.
 --
 -- Only the SHA-256 hash of the invitation token is stored; the raw token
 -- is returned exactly once by create_invitation and lives only in the

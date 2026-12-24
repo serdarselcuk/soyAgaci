@@ -4,28 +4,29 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261223u";
+  from "./importer.js?v=20261224a";
 import { classifyIdentifier, isAutoUsername, validateUsername }
-  from "./identifier.js?v=20261223u";
+  from "./identifier.js?v=20261224a";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion,
          toggleChildrenSet, toggleParentsSet }
-  from "./tree3d.js?v=20261223u";
-import { nodeInteraction } from "./interaction.js?v=20261223u";
+  from "./tree3d.js?v=20261224a";
+import { nodeInteraction } from "./interaction.js?v=20261224a";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261223u";
+  from "./editing.js?v=20261224a";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261223u";
+  from "./i18n.js?v=20261224a";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, normalizeInviteOutcome, hasUsableInviteOutcome,
-         effectiveInviteStatus, invitePreviewState, inviteErrorKey }
-  from "./invitations.js?v=20261223u";
+         effectiveInviteStatus, invitePreviewState, inviteErrorKey,
+         chooseRecoveryPrompt, isMissingRpcError }
+  from "./invitations.js?v=20261224a";
 import { splitFullName, searchPersons, exactNameMatches, foldName }
-  from "./relpicker.js?v=20261223u";
+  from "./relpicker.js?v=20261224a";
 import { mergeTreeData, connectionsForPerson }
-  from "./merge.js?v=20261223u";
+  from "./merge.js?v=20261224a";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -72,6 +73,7 @@ const state = {
   changeRequestsUnavailable: false, invitationsUnavailable: false,
   profilesById: {}, changePhotoUrls: {},
   inviteToken: null, invitePreview: null, inviteMessage: "",
+  pendingInvitation: null, // pending invite for my email, found by login
   recipient: null, accepting: null,
   authMode: "login", authSubmitting: false, resetSubmitting: false,
   photoUrls: {}, photoNotice: "",
@@ -172,6 +174,7 @@ function applyLanguage(language, { rerender = true } = {}) {
     !document.getElementById("detailsEditForm").hidden;
   renderAll();
   renderInviteBanner();
+  if ($("adoptDialog")?.open && adoptCandidate) fillAdoptDialog();
   if (state.detailsOpen && state.detailsPersonId) {
     openPersonDetails(state.detailsPersonId);
     if (wasEditing) $("detailsEditForm").hidden = false;
@@ -535,8 +538,11 @@ async function refresh() {
   await loadRequestsAndConnections();
   await loadTreeData();
   renderAll();
+  // A pending invitation for my email (lost link / dismissed banner)
+  // outranks the username and adopt/connect prompts below.
+  await checkPendingInvitations();
   maybeShowChooseUsername();
-  maybeShowAdopt();
+  await maybeShowAdoptOrConnect();
 }
 
 // Invited users arrive with an auto-generated username (user_<hex>).
@@ -547,6 +553,7 @@ function maybeShowChooseUsername() {
   if (!isLive || !state.user || usernamePromptShown) return;
   if (!isAutoUsername(state.profile?.username)) return;
   if (state.inviteToken && state.invitePreview?.status === "pending") return;
+  if (state.pendingInvitation) return; // invitation banner first
   const dialog = $("chooseUsernameDialog");
   if (!dialog || dialog.open) return;
   usernamePromptShown = true;
@@ -560,38 +567,118 @@ function maybeShowChooseUsername() {
   $("cuUsername").focus();
 }
 
-// An invited user who accepted is linked to a persona in the
-// inviter's tree but has no tree of their own. After login, offer to
-// adopt that family tree: their own tree is created with them in it,
-// connected at their persona, so the family merges into their tree.
-// Once per session; "just look around" asks again next login.
+// ---------------------------------------------------------------------------
+// Invitation recovery + adopt/connect prompts.
+//
+// An invited person can end up not seeing the family tree three ways:
+//   1. the invitation was never accepted (emailed ?invite= token lost
+//      in a redirect, or the banner was dismissed) — no tree shared;
+//   2. they accepted and are linked to a persona in the inviter's
+//      tree, but have no tree of their own — offer adopting it;
+//   3. they accepted, later made their own tree, but the trees were
+//      never connected — they land on their own tree and the family
+//      is not merged into it. Offer connecting the trees.
+// (1) is checked by email on login (my_pending_invitations); (2)/(3)
+// look at personas linked to my account across ALL trees I can view,
+// not just the tree currently open. Each prompt shows once per
+// session; dismissing asks again next login.
+// ---------------------------------------------------------------------------
+let recoveryCheckedFor = null; // user id already checked this session
+const dismissedInvitationIds = new Set();
+
+async function checkPendingInvitations({ force = false } = {}) {
+  if (!isLive || !supabase || !state.user) return;
+  // A live invite-link banner owns the screen; recovery is the
+  // fallback for when there is no token at all.
+  if (state.inviteToken) return;
+  if (!force && recoveryCheckedFor === state.user.id) return;
+  recoveryCheckedFor = state.user.id;
+  try {
+    const { data, error } = await supabase.rpc("my_pending_invitations");
+    if (error) throw error;
+    const prompt = chooseRecoveryPrompt({
+      pendingInvitations: (Array.isArray(data) ? data : [])
+        .filter((inv) => !dismissedInvitationIds.has(inv.id)),
+      userId: state.user.id,
+    });
+    state.pendingInvitation =
+      prompt?.kind === "invitation" ? prompt.invitation : null;
+  } catch (e) {
+    // Before supabase/invitation-recovery.sql has been run this RPC
+    // does not exist — that must never break login for everyone.
+    console.warn("Pending-invitation check skipped:", e);
+    state.pendingInvitation = null;
+  }
+  renderInviteBanner();
+}
+
 let adoptPromptShown = false;
-let adoptCandidate = null;
-function maybeShowAdopt() {
-  if (!isLive || !state.user || adoptPromptShown) return;
-  if (ownTree()) return;
+let adoptCandidate = null; // { mode: "adopt"|"connect", tree, persona }
+let adoptCheckKey = null;
+async function maybeShowAdoptOrConnect() {
+  if (!isLive || !supabase || !state.user || adoptPromptShown) return;
   if ($("chooseUsernameDialog")?.open) return; // username step first
+  if (state.pendingInvitation) return; // invitation banner first
   if (state.inviteToken && state.invitePreview?.status === "pending") return;
-  const persona = state.persons.find((p) =>
-    p.linked_user_id === state.user.id &&
-    p.tree_id !== ownTree()?.id);
-  if (!persona) return;
-  const tree = state.trees.find((tr) => tr.id === persona.tree_id);
-  if (!tree || tree.owner_id === state.user.id) return;
+  if (!state.trees.length) return;
+  const checkKey = [state.user.id,
+    ...state.trees.map((tree) => `${tree.id}:${tree.owner_id}`),
+    state.connections.filter((c) => c.status === "active" &&
+      c.relationship_type === "same_person").length,
+    mePerson()?.id || "",
+  ].join("|");
+  if (checkKey === adoptCheckKey) return;
+  adoptCheckKey = checkKey;
+  // Personas linked to me across every tree I can view — the shared
+  // tree may not be the one currently open (e.g. my own empty tree
+  // is), which is exactly the case this prompt exists for.
+  let linked = [];
+  try {
+    const { data, error } = await supabase.from("persons")
+      .select("*")
+      .eq("linked_user_id", state.user.id)
+      .in("tree_id", state.trees.map((tree) => tree.id));
+    if (error) throw error;
+    linked = data || [];
+  } catch (e) {
+    console.warn("Adopt/connect check skipped:", e);
+    return;
+  }
+  const prompt = chooseRecoveryPrompt({
+    linkedPersonas: linked, trees: state.trees,
+    connections: state.connections, userId: state.user.id,
+  });
+  if (!prompt || prompt.kind === "invitation") return;
   const dialog = $("adoptDialog");
   if (!dialog || dialog.open) return;
   adoptPromptShown = true;
-  adoptCandidate = { tree, persona };
-  const inviter = state.profilesById[tree.owner_id];
-  $("adoptIntro").textContent = t("adopt.intro", {
-    inviter: inviter?.display_name || `@${inviter?.username || ""}`,
-    name: fullName(persona), tree: tree.name });
+  adoptCandidate = { mode: prompt.kind, tree: prompt.tree,
+                     persona: prompt.persona };
   $("adoptMessage").textContent = "";
+  fillAdoptDialog();
   dialog.showModal();
+}
+
+// The adopt dialog doubles as the connect dialog; only the wording
+// (and the RPC behind the yes button) differs.
+function fillAdoptDialog() {
+  if (!adoptCandidate) return;
+  const { mode, tree, persona } = adoptCandidate;
+  const inviter = state.profilesById[tree.owner_id];
+  const inviterName = inviter?.display_name ||
+    (inviter?.username ? `@${inviter.username}` : "");
+  $("adoptTitle").textContent =
+    t(mode === "connect" ? "connect.title" : "adopt.title");
+  $("adoptIntro").textContent = t(
+    mode === "connect" ? "connect.intro" : "adopt.intro",
+    { inviter: inviterName, name: fullName(persona), tree: tree.name });
+  $("adoptYes").textContent =
+    t(mode === "connect" ? "connect.yes" : "adopt.yes");
 }
 
 async function adoptInvitedTree() {
   if (!adoptCandidate) return;
+  if (adoptCandidate.mode === "connect") return connectMyTree();
   const { tree, persona } = adoptCandidate;
   $("adoptYes").disabled = true;
   try {
@@ -601,9 +688,7 @@ async function adoptInvitedTree() {
         { surname: persona.last_name || persona.first_name }),
     });
     if (error) {
-      if (error.code === "PGRST202" ||
-          /adopt_invited_tree|schema cache|not find/i.test(
-            error.message || "")) {
+      if (isMissingRpcError(error, "adopt_invited_tree")) {
         throw new Error(t("adopt.notSetUp"));
       }
       throw error;
@@ -611,18 +696,57 @@ async function adoptInvitedTree() {
     $("adoptDialog").close();
     adoptCandidate = null;
     await refresh();
-    const own = ownTree();
-    if (own) {
-      state.currentTree = own;
-      await loadTreeData();
-      renderAll();
-    }
+    await openOwnTreeCentred();
     treeToast(t("adopt.done"));
   } catch (err) {
     $("adoptMessage").textContent = err.message;
   } finally {
     $("adoptYes").disabled = false;
   }
+}
+
+// Connect my existing tree to the shared tree at my persona, then
+// land in my tree with the family merged in around me.
+async function connectMyTree() {
+  const { tree, persona } = adoptCandidate;
+  $("adoptYes").disabled = true;
+  try {
+    const { data, error } = await supabase.rpc("connect_my_tree", {
+      p_tree_id: tree.id, p_person_id: persona.id,
+    });
+    if (error) {
+      if (isMissingRpcError(error, "connect_my_tree")) {
+        throw new Error(t("connect.notSetUp"));
+      }
+      throw error;
+    }
+    $("adoptDialog").close();
+    adoptCandidate = null;
+    await refresh();
+    await openOwnTreeCentred();
+    treeToast(t(data?.already_connected
+      ? "connect.already" : "connect.done"));
+  } catch (err) {
+    $("adoptMessage").textContent = err.message;
+  } finally {
+    $("adoptYes").disabled = false;
+  }
+}
+
+// Open my own tree me-centred with a fresh expansion and camera.
+// The reset matters after adopt/connect: the tree id and focus may
+// be unchanged, so the stale expansion/camera from the unmerged
+// view would otherwise keep the newly merged family hidden or
+// off-screen.
+async function openOwnTreeCentred() {
+  const own = ownTree();
+  if (!own) return;
+  state.currentTree = own;
+  await loadTreeData();
+  resetExpansion();
+  renderAll();
+  await renderTree();
+  tree3d?.resetView();
 }
 
 // ---------------------------------------------------------------------------
@@ -2869,12 +2993,33 @@ function captureInviteToken() {
   catch { state.inviteToken = null; }
 }
 
-function clearInvite() {
+function clearInvite({ recover = true } = {}) {
   state.inviteToken = null;
   state.invitePreview = null;
   state.inviteMessage = "";
   try { sessionStorage.removeItem(INVITE_TOKEN_KEY); } catch {}
   renderInviteBanner();
+  // With the link banner gone, a pending invitation for my email
+  // (or the adopt/connect prompt) may still be waiting.
+  if (recover && state.user) {
+    checkPendingInvitations().then(() => {
+      maybeShowChooseUsername();
+      maybeShowAdoptOrConnect();
+    });
+  }
+}
+
+// Dismiss the recovery banner for this session only — the invitation
+// stays pending and is offered again next login.
+function dismissPendingInvitation() {
+  if (state.pendingInvitation) {
+    dismissedInvitationIds.add(state.pendingInvitation.id);
+  }
+  state.pendingInvitation = null;
+  state.inviteMessage = "";
+  renderInviteBanner();
+  maybeShowChooseUsername();
+  maybeShowAdoptOrConnect();
 }
 
 async function loadInvitePreview() {
@@ -2900,8 +3045,20 @@ async function loadInvitePreview() {
 // Banner-state inputs for the current session. is_inviter falls back
 // to a username comparison so the inviter trap is fixed even before
 // the updated preview RPC is deployed.
-function inviteViewOptions() {
-  const preview = state.invitePreview;
+function recoveryPreview() {
+  const inv = state.pendingInvitation;
+  if (!inv) return null;
+  return {
+    found: true, status: "pending",
+    person_name: inv.person_name, tree_name: inv.tree_name,
+    inviter_name: inv.inviter_name,
+    inviter_username: inv.inviter_username,
+    expires_at: inv.expires_at,
+    is_inviter: false, email_matches: true,
+  };
+}
+
+function inviteViewOptions(preview = state.invitePreview) {
   const username = state.profile?.username;
   return {
     loggedIn: Boolean(state.user),
@@ -2914,9 +3071,9 @@ function inviteViewOptions() {
 function renderInviteBanner() {
   const banner = $("inviteBanner");
   if (!banner) return;
-  const preview = state.invitePreview;
+  const preview = state.invitePreview || recoveryPreview();
   if (!preview && !state.inviteMessage) { banner.hidden = true; return; }
-  const view = invitePreviewState(preview, inviteViewOptions());
+  const view = invitePreviewState(preview, inviteViewOptions(preview));
   const inviter = preview?.inviter_name || preview?.inviter_username || "";
   const bannerText = `<p>${esc(t("invite.bannerText", {
       inviter, username: preview?.inviter_username || "",
@@ -2944,7 +3101,9 @@ function renderInviteBanner() {
   } else {
     body = bannerText +
       (view === "login"
-        ? `<p>${esc(t("invite.bannerLogin"))}</p>` : "");
+        ? `<p>${esc(t("invite.bannerLogin"))}</p>`
+        : !state.inviteToken && state.pendingInvitation
+          ? `<p>${esc(t("invite.bannerRecovery"))}</p>` : "");
   }
   banner.innerHTML = `<div class="invite-card">
       <h2>${esc(t(view === "inviter"
@@ -2969,9 +3128,13 @@ function renderInviteBanner() {
       </div>
     </div>`;
   banner.hidden = false;
-  $("inviteAcceptBtn")?.addEventListener("click", acceptInvitation);
-  $("inviteDeclineBtn")?.addEventListener("click", declineInvitation);
-  $("inviteDismissBtn")?.addEventListener("click", clearInvite);
+  $("inviteAcceptBtn")?.addEventListener("click", () =>
+    state.inviteToken ? acceptInvitation() : acceptMyInvitation());
+  $("inviteDeclineBtn")?.addEventListener("click", () =>
+    state.inviteToken ? declineInvitation() : declineMyInvitation());
+  $("inviteDismissBtn")?.addEventListener("click", () =>
+    state.inviteToken || state.invitePreview
+      ? clearInvite() : dismissPendingInvitation());
   $("inviteLogoutBtn")?.addEventListener("click", logoutAndContinueInvite);
   $("inviteCopyAgainBtn")?.addEventListener("click", async (e) => {
     const url = buildAcceptUrl(
@@ -2998,6 +3161,18 @@ async function logoutAndContinueInvite() {
   await loadInvitePreview();
 }
 
+// Land in the shared tree, centred on the invited persona.
+async function landInSharedTree(data) {
+  const shared = state.trees.find((tree) => tree.id === data.tree_id);
+  if (!shared) return;
+  state.currentTree = shared;
+  await loadTreeData();
+  renderAll();
+  document.querySelector('[data-view="tree"]')?.click();
+  resetExpansion();
+  await flyToPerson(data.person_id);
+}
+
 async function acceptInvitation() {
   const btn = $("inviteAcceptBtn");
   if (btn) { btn.disabled = true; btn.textContent = t("invite.accepting"); }
@@ -3005,18 +3180,10 @@ async function acceptInvitation() {
     const { data, error } = await supabase.rpc("accept_invitation",
       { p_token: state.inviteToken });
     if (error) throw error;
-    clearInvite();
+    clearInvite({ recover: false }); // refresh() runs the checks
+    recoveryCheckedFor = null; // another invitation may be pending
     await refresh();
-    // Land them in the shared tree, centred on their persona.
-    const shared = state.trees.find((tree) => tree.id === data.tree_id);
-    if (shared) {
-      state.currentTree = shared;
-      await loadTreeData();
-      renderAll();
-      document.querySelector('[data-view="tree"]')?.click();
-      resetExpansion();
-      await flyToPerson(data.person_id);
-    }
+    await landInSharedTree(data);
     appSay(t(data.connection_created
       ? "invite.acceptedConnected" : "invite.accepted",
       { person: data.person_name }));
@@ -3026,6 +3193,34 @@ async function acceptInvitation() {
     // (e.g. mismatch) instead of offering Accept again.
     await loadInvitePreview();
     state.inviteMessage = key ? t(key) : e.message;
+    renderInviteBanner();
+  }
+}
+
+// Accept the pending invitation found by login email — same landing
+// as the emailed link, then refresh() offers adopt/connect.
+async function acceptMyInvitation() {
+  const invitation = state.pendingInvitation;
+  if (!invitation) return;
+  const btn = $("inviteAcceptBtn");
+  if (btn) { btn.disabled = true; btn.textContent = t("invite.accepting"); }
+  try {
+    const { data, error } = await supabase.rpc("accept_my_invitation",
+      { p_invitation_id: invitation.id });
+    if (error) throw error;
+    state.pendingInvitation = null;
+    state.inviteMessage = "";
+    recoveryCheckedFor = null; // another invitation may be pending
+    await refresh();
+    await landInSharedTree(data);
+    appSay(t(data.connection_created
+      ? "invite.acceptedConnected" : "invite.accepted",
+      { person: data.person_name }));
+  } catch (e) {
+    const key = inviteErrorKey(e.message);
+    state.inviteMessage = isMissingRpcError(e, "accept_my_invitation")
+      ? t("invite.recoveryNotSetUp")
+      : key ? t(key) : e.message;
     renderInviteBanner();
   }
 }
@@ -3043,6 +3238,29 @@ async function declineInvitation() {
     // (e.g. mismatch) instead of offering Accept again.
     await loadInvitePreview();
     state.inviteMessage = key ? t(key) : e.message;
+    renderInviteBanner();
+  }
+}
+
+async function declineMyInvitation() {
+  const invitation = state.pendingInvitation;
+  if (!invitation) return;
+  try {
+    const { error } = await supabase.rpc("decline_my_invitation",
+      { p_invitation_id: invitation.id });
+    if (error) throw error;
+    state.pendingInvitation = null;
+    state.inviteMessage = "";
+    appSay(t("invite.declined"));
+    // Another invitation may be pending; then username/adopt prompts.
+    await checkPendingInvitations({ force: true });
+    maybeShowChooseUsername();
+    await maybeShowAdoptOrConnect();
+  } catch (e) {
+    const key = inviteErrorKey(e.message);
+    state.inviteMessage = isMissingRpcError(e, "decline_my_invitation")
+      ? t("invite.recoveryNotSetUp")
+      : key ? t(key) : e.message;
     renderInviteBanner();
   }
 }
@@ -3338,6 +3556,14 @@ async function logout() {
   $("personDetails").hidden = true;
   state.user = null; state.profile = null; state.trees = [];
   state.currentTree = null;
+  // Per-login prompts start over for whoever logs in next.
+  state.pendingInvitation = null;
+  recoveryCheckedFor = null;
+  dismissedInvitationIds.clear();
+  adoptPromptShown = false;
+  adoptCandidate = null;
+  adoptCheckKey = null;
+  usernamePromptShown = false;
   $("password").value = "";
   renderAll();
   prefillIdentifier();
@@ -3590,7 +3816,7 @@ function wire() {
   });
   $("cuSkip").addEventListener("click", () => {
     $("chooseUsernameDialog").close();
-    maybeShowAdopt();
+    maybeShowAdoptOrConnect();
   });
   $("adoptLater").addEventListener("click",
     () => $("adoptDialog").close());
@@ -3613,7 +3839,7 @@ function wire() {
       $("chooseUsernameDialog").close();
       treeToast(t("username.saved", { username }));
       renderAll();
-      maybeShowAdopt();
+      maybeShowAdoptOrConnect();
     } catch (err) {
       $("cuMessage").textContent =
         err.code === "23505" || /duplicate|unique/i.test(err.message || "")

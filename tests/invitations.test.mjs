@@ -4,6 +4,7 @@ import {
   validateEmail, buildAcceptUrl, parseInviteToken, mailtoLink,
   normalizeInviteOutcome, hasUsableInviteOutcome,
   effectiveInviteStatus, invitePreviewState, inviteErrorKey,
+  chooseRecoveryPrompt, isMissingRpcError,
 } from "../invitations.js";
 
 test("validateEmail normalises and rejects junk", () => {
@@ -176,4 +177,107 @@ test("hasUsableInviteOutcome rejects the Supabase template response", () => {
   assert.equal(hasUsableInviteOutcome(
     { token: "abc123" }, "a@b.com",
     "https://serdarselcuk.github.io/soyAgaci/"), true);
+});
+
+// Funda-shaped fixtures: her persona is linked in Serdar's tree.
+const fundaTrees = [
+  { id: "serdar-tree", owner_id: "serdar", name: "Selcuk" },
+  { id: "funda-tree", owner_id: "funda", name: "Funda family tree" },
+];
+const fundaPersona = {
+  id: "funda-persona", tree_id: "serdar-tree", linked_user_id: "funda",
+  first_name: "Funda", last_name: "S",
+};
+
+test("chooseRecoveryPrompt: pending invitation beats everything", () => {
+  const prompt = chooseRecoveryPrompt({
+    pendingInvitations: [{ id: "inv1", person_name: "Funda S",
+      expires_at: "2027-01-01T00:00:00Z" }],
+    linkedPersonas: [fundaPersona], trees: fundaTrees,
+    connections: [], userId: "funda",
+    now: Date.parse("2026-12-24T00:00:00Z"),
+  });
+  assert.equal(prompt.kind, "invitation");
+  assert.equal(prompt.invitation.id, "inv1");
+  // Expired pending invitations are not offered again.
+  assert.equal(chooseRecoveryPrompt({
+    pendingInvitations: [{ id: "inv1",
+      expires_at: "2026-12-01T00:00:00Z" }],
+    userId: "funda", now: Date.parse("2026-12-24T00:00:00Z"),
+  }), null);
+});
+
+test("chooseRecoveryPrompt: linked persona, no own tree -> adopt", () => {
+  const prompt = chooseRecoveryPrompt({
+    linkedPersonas: [fundaPersona],
+    trees: [fundaTrees[0]], connections: [], userId: "funda",
+  });
+  assert.equal(prompt.kind, "adopt");
+  assert.equal(prompt.tree.id, "serdar-tree");
+  assert.equal(prompt.persona.id, "funda-persona");
+});
+
+test("chooseRecoveryPrompt: own tree but no connection -> connect", () => {
+  // The reported case: Funda accepted (persona linked, "Connected
+  // user" on Serdar's side), made her own tree, lands on it, and
+  // Serdar's family is not merged into hers.
+  const prompt = chooseRecoveryPrompt({
+    linkedPersonas: [fundaPersona,
+      { id: "funda-me", tree_id: "funda-tree", linked_user_id: "funda" }],
+    trees: fundaTrees, connections: [], userId: "funda",
+  });
+  assert.equal(prompt.kind, "connect");
+  assert.equal(prompt.tree.id, "serdar-tree");
+  assert.equal(prompt.ownTree.id, "funda-tree");
+});
+
+test("chooseRecoveryPrompt: already connected -> nothing to recover", () => {
+  const conn = { status: "active", relationship_type: "same_person",
+    tree_a_id: "serdar-tree", person_a_id: "funda-persona",
+    tree_b_id: "funda-tree", person_b_id: "funda-me" };
+  assert.equal(chooseRecoveryPrompt({
+    linkedPersonas: [fundaPersona], trees: fundaTrees,
+    connections: [conn], userId: "funda",
+  }), null);
+  // A revoked connection, or a non-same_person one, still prompts.
+  assert.equal(chooseRecoveryPrompt({
+    linkedPersonas: [fundaPersona], trees: fundaTrees,
+    connections: [{ ...conn, status: "revoked" }], userId: "funda",
+  }).kind, "connect");
+  assert.equal(chooseRecoveryPrompt({
+    linkedPersonas: [fundaPersona], trees: fundaTrees,
+    connections: [{ ...conn, relationship_type: "cousin_of" }],
+    userId: "funda",
+  }).kind, "connect");
+});
+
+test("chooseRecoveryPrompt: nothing linked / wrong user -> null", () => {
+  assert.equal(chooseRecoveryPrompt({
+    linkedPersonas: [], trees: fundaTrees, userId: "funda",
+  }), null);
+  // Persona linked to a DIFFERENT account (she may be logged in as
+  // someone else) must not prompt — and cannot be fixed by the app.
+  assert.equal(chooseRecoveryPrompt({
+    linkedPersonas: [{ ...fundaPersona, linked_user_id: "other" }],
+    trees: fundaTrees, userId: "funda",
+  }), null);
+  // Only my own tree's persona: normal, nothing to recover.
+  assert.equal(chooseRecoveryPrompt({
+    linkedPersonas: [{ id: "me", tree_id: "funda-tree",
+      linked_user_id: "funda" }],
+    trees: fundaTrees, userId: "funda",
+  }), null);
+});
+
+test("isMissingRpcError recognises a not-yet-run SQL file", () => {
+  assert.equal(isMissingRpcError(
+    { code: "PGRST202", message: "Could not find the function" },
+    "connect_my_tree"), true);
+  assert.equal(isMissingRpcError(
+    { message: "Could not find the function public.connect_my_tree " +
+      "in the schema cache" }, "connect_my_tree"), true);
+  assert.equal(isMissingRpcError(
+    { message: "That persona is not linked to your account" },
+    "connect_my_tree"), false);
+  assert.equal(isMissingRpcError(null, "connect_my_tree"), false);
 });

@@ -8,6 +8,9 @@
 -- creates their own tree with themselves in it and records a
 -- same_person connection anchored on that persona, so the inviter's
 -- family merges into their tree (and theirs into the inviter's).
+-- See also supabase/invitation-recovery.sql: accept-by-login for a
+-- lost invite link, and connect_my_tree for someone who already made
+-- their own tree before the connection was recorded.
 -- ============================================================================
 
 create or replace function public.adopt_invited_tree(

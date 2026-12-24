@@ -132,3 +132,62 @@ export function inviteErrorKey(message) {
   if (text.includes("must be signed in")) return "invite.errorSignIn";
   return null;
 }
+
+// Is this Supabase error just "that RPC does not exist yet" (the SQL
+// file has not been run)? Callers degrade gracefully for that case —
+// console.warn for background checks, a visible "not set up" message
+// for a button the user just pressed — instead of breaking login.
+export function isMissingRpcError(error, rpcName) {
+  if (!error) return false;
+  if (error.code === "PGRST202") return true;
+  const text = `${error.message || ""} ${error.details || ""}`;
+  return /schema cache|could not find the function/i.test(text) &&
+    (!rpcName || text.includes(rpcName) || /schema cache/i.test(text));
+}
+
+// Which recovery prompt (if any) to show after login, in priority
+// order. This covers the ways an invited person can end up not
+// seeing the family tree:
+//   "invitation" — a pending invitation for their email was never
+//     accepted (lost link / dismissed banner): offer Accept again.
+//   "adopt" — they accepted and are linked to a persona in someone
+//     else's tree, but have no tree of their own: offer adopting.
+//   "connect" — they accepted, later made their own tree, but the
+//     trees were never connected, so the family doesn't merge into
+//     theirs: offer connecting the trees at their persona.
+// Inputs are plain data: pendingInvitations from
+// my_pending_invitations(), linkedPersonas = persons linked to the
+// user across all trees they can view, trees = their member trees,
+// connections = tree_connections rows. Returns null when there is
+// nothing to recover.
+export function chooseRecoveryPrompt({
+  pendingInvitations = [], linkedPersonas = [], trees = [],
+  connections = [], userId = null, now = Date.now(),
+} = {}) {
+  const invitation = (pendingInvitations || []).find((inv) =>
+    inv && inv.id &&
+    (!inv.expires_at || new Date(inv.expires_at).getTime() > now));
+  if (invitation) return { kind: "invitation", invitation };
+  if (!userId) return null;
+
+  const ownTree = trees.find((tree) => tree.owner_id === userId) || null;
+  const sharedPersona = (linkedPersonas || []).find((persona) => {
+    if (!persona || persona.linked_user_id !== userId) return false;
+    const tree = trees.find((tr) => tr.id === persona.tree_id);
+    return Boolean(tree && tree.owner_id !== userId);
+  });
+  if (!sharedPersona) return null;
+  const sharedTree = trees.find((tr) => tr.id === sharedPersona.tree_id);
+
+  if (!ownTree) {
+    return { kind: "adopt", persona: sharedPersona, tree: sharedTree };
+  }
+  const alreadyConnected = (connections || []).some((conn) =>
+    conn.status === "active" &&
+    conn.relationship_type === "same_person" &&
+    ((conn.tree_a_id === sharedTree.id && conn.tree_b_id === ownTree.id) ||
+     (conn.tree_b_id === sharedTree.id && conn.tree_a_id === ownTree.id)));
+  if (alreadyConnected) return null;
+  return { kind: "connect", persona: sharedPersona, tree: sharedTree,
+           ownTree };
+}

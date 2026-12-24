@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mergeTreeData, connectionsForPerson } from "../merge.js";
+import { linkedPerson, initialExpansion, computeLayout }
+  from "../tree3d.js";
 
 const persons = [
   { id: "me", tree_id: "mine", first_name: "Serdar", last_name: "S" },
@@ -68,4 +70,62 @@ test("connectionsForPerson finds anchors across merged personas", () => {
   assert.equal(
     connectionsForPerson(samePerson, ["dad-mine", "dad-his"]).length, 1);
   assert.equal(connectionsForPerson(samePerson, ["me"]).length, 0);
+});
+
+test("adopt/connect merge: family is visible around me initially", () => {
+  // Funda's own tree has just her; Serdar's tree has her persona
+  // plus parents, a sibling, her spouse and her child. After the
+  // same_person connection (adopt or connect_my_tree), opening her
+  // tree me-centred must show that family without any toggling.
+  const persons = [
+    { id: "funda-me", tree_id: "funda-tree", first_name: "Funda",
+      last_name: "S", linked_user_id: "funda" },
+    { id: "funda-shared", tree_id: "serdar-tree", first_name: "Funda",
+      last_name: "S", linked_user_id: "funda" },
+    { id: "dad", tree_id: "serdar-tree", first_name: "Dad", last_name: "S" },
+    { id: "mom", tree_id: "serdar-tree", first_name: "Mom", last_name: "S" },
+    { id: "sibling", tree_id: "serdar-tree", first_name: "Sib",
+      last_name: "S" },
+    { id: "spouse", tree_id: "serdar-tree", first_name: "Spouse",
+      last_name: "S" },
+    { id: "child", tree_id: "serdar-tree", first_name: "Kid",
+      last_name: "S" },
+  ];
+  const parentChild = [
+    { tree_id: "serdar-tree", parent_id: "dad", child_id: "funda-shared" },
+    { tree_id: "serdar-tree", parent_id: "mom", child_id: "funda-shared" },
+    { tree_id: "serdar-tree", parent_id: "dad", child_id: "sibling" },
+    { tree_id: "serdar-tree", parent_id: "mom", child_id: "sibling" },
+    { tree_id: "serdar-tree", parent_id: "funda-shared", child_id: "child" },
+    { tree_id: "serdar-tree", parent_id: "spouse", child_id: "child" },
+  ];
+  const partnerships = [
+    { tree_id: "serdar-tree", person_a_id: "dad", person_b_id: "mom" },
+    { tree_id: "serdar-tree", person_a_id: "funda-shared",
+      person_b_id: "spouse" },
+  ];
+  const connections = [{
+    status: "active", relationship_type: "same_person",
+    tree_a_id: "serdar-tree", person_a_id: "funda-shared",
+    tree_b_id: "funda-tree", person_b_id: "funda-me",
+  }];
+  const merged = mergeTreeData({ currentTreeId: "funda-tree",
+    persons, parentChild, partnerships, connections });
+  // One Funda node, and it is her own tree's persona.
+  assert.equal(merged.persons.filter(
+    (p) => p.first_name === "Funda").length, 1);
+  const me = linkedPerson(merged.persons, "funda");
+  assert.equal(me.id, "funda-me");
+  const init = initialExpansion(me.id, { includeParents: true });
+  const layout = computeLayout({
+    persons: merged.persons, parentChild: merged.parentChild,
+    partnerships: merged.partnerships, rootId: "funda-me",
+    focusId: me.id, expandedChildren: init.expandedChildren,
+    expandedParents: init.expandedParents,
+  });
+  for (const id of ["funda-me", "dad", "mom", "sibling", "spouse",
+                    "child"]) {
+    assert.ok(layout.visible.has(id), `${id} should be visible`);
+    assert.ok(layout.positions.has(id), `${id} should be positioned`);
+  }
 });
