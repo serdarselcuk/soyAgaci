@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title data-i18n="app.title">Soy Ağacı — Family Tree</title>
-  <link rel="stylesheet" href="styles.css?v=20261226d" />
+  <link rel="stylesheet" href="styles.css?v=20261226e" />
   <script type="importmap">
     { "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -271,6 +271,10 @@
           </div>
 
           <div>
+            <div class="card" id="inviteInboxCard" hidden>
+              <h3 data-i18n="conn.inviteInbox">Invitations for you</h3>
+              <div id="inviteInbox"></div>
+            </div>
             <div class="card">
               <h3 data-i18n="conn.changeForApproval">Change requests for your approval</h3>
               <p class="muted small" data-i18n="conn.changeIntro"></p>
@@ -340,7 +344,7 @@
     </form>
   </dialog>
 
-  <script src="config.js?v=20261226d"></script>
-  <script type="module" src="app.js?v=20261226d"></script>
+  <script src="config.js?v=20261226e"></script>
+  <script type="module" src="app.js?v=20261226e"></script>
 </body>
 </html>

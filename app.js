@@ -4,23 +4,23 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261226d";
-import { classifyIdentifier } from "./identifier.js?v=20261226d";
+  from "./importer.js?v=20261226e";
+import { classifyIdentifier } from "./identifier.js?v=20261226e";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261226d";
-import { nodeInteraction } from "./interaction.js?v=20261226d";
+  from "./tree3d.js?v=20261226e";
+import { nodeInteraction } from "./interaction.js?v=20261226e";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary,
          closestApprover }
-  from "./editing.js?v=20261226d";
+  from "./editing.js?v=20261226e";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261226d";
+  from "./i18n.js?v=20261226e";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, effectiveInviteStatus, invitePreviewState,
          authLandingType }
-  from "./invitations.js?v=20261226d";
+  from "./invitations.js?v=20261226e";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -1836,7 +1836,8 @@ function renderConnections() {
   const outgoingChanges = state.changeRequests
     .filter((r) => r.requester_id === state.user.id);
   const pending = incoming.filter((r) => r.status === "pending").length +
-    incomingChanges.filter((r) => r.status === "pending").length;
+    incomingChanges.filter((r) => r.status === "pending").length +
+    (state.myInvitations || []).length;
   $("incomingChangeRequests").innerHTML = state.changeRequestsUnavailable
     ? `<p class="muted" >${t("conn.changeNotSetUp")}</p>`
     : incomingChanges.length
@@ -2482,6 +2483,46 @@ function clearInvite() {
   renderInviteBanner();
 }
 
+
+// Invitation inbox: pending invitations sent to my account email,
+// visible on login without needing the email link.
+async function loadInviteInbox() {
+  if (!isLive || !supabase || !state.user) { state.myInvitations = []; return; }
+  const { data, error } = await supabase.rpc("list_my_invitations");
+  state.myInvitations = error ? [] : (data || []);
+  renderInviteInbox();
+}
+function renderInviteInbox() {
+  const card = $("inviteInboxCard");
+  if (!card) return;
+  const list = state.myInvitations || [];
+  card.hidden = !list.length;
+  $("inviteInbox").innerHTML = list.map((inv) => `
+    <div class="request-card">
+      <p><strong>${esc(t("invite.inboxText", {
+        inviter: inv.inviter_name || inv.inviter_username || "",
+        person: inv.person_name || "", tree: inv.tree_name || "",
+      }))}</strong></p>
+      <div class="row">
+        <button class="primary" type="button" data-inbox-accept="${esc(inv.id)}">${esc(t("invite.accept"))}</button>
+        <button class="danger" type="button" data-inbox-decline="${esc(inv.id)}">${esc(t("invite.decline"))}</button>
+      </div>
+    </div>`).join("");
+  $("inviteInbox").querySelectorAll("[data-inbox-accept]").forEach((b) =>
+    b.addEventListener("click", () => decideInboxInvitation(b.dataset.inboxAccept, true)));
+  $("inviteInbox").querySelectorAll("[data-inbox-decline]").forEach((b) =>
+    b.addEventListener("click", () => decideInboxInvitation(b.dataset.inboxDecline, false)));
+}
+async function decideInboxInvitation(id, accept) {
+  const { error } = await supabase.rpc(
+    accept ? "accept_my_invitation" : "decline_my_invitation",
+    { p_invitation_id: id });
+  if (error) { alert(error.message); return; }
+  await loadInviteInbox();
+  await loadTrees();
+  await loadTrees(); renderConnections();
+}
+
 async function loadInvitePreview() {
   if (!state.inviteToken || !isLive || !supabase) return;
   const { data, error } = await supabase.rpc("get_invitation_preview",
@@ -2703,6 +2744,7 @@ async function handleAuth(event) {
     }
     await refresh();
     await loadInvitePreview();
+    loadInviteInbox();
   } catch (e) { say("authMessage", e.message, true); }
 }
 
@@ -2749,6 +2791,7 @@ async function handleResetPassword(event) {
     await refresh();
     appSay(t("auth.passwordUpdated"));
     await loadInvitePreview();
+    loadInviteInbox();
   } catch (e) { say("resetMessage", e.message, true); }
 }
 
@@ -3015,6 +3058,7 @@ async function init() {
     renderAll();
   }
   await loadInvitePreview();
+    loadInviteInbox();
 }
 
 init();
