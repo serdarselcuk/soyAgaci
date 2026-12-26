@@ -422,7 +422,7 @@ export const STRINGS = {
     "invite.revoked": "Invitation revoked.",
     "invite.bannerTitle": "🌳 You've been invited to Soy Ağacı",
     "invite.bannerText": "{inviter} (@{username}) marked you as {person} in the \"{tree}\" tree and wants to share it with you.",
-    "invite.bannerLogin": "Log in or create an account with the email the invitation was sent to, then accept here.",
+    "invite.bannerLogin": "We filled in the invited email below — log in or create your account, then accept here.",
     "invite.accept": "Accept invitation",
     "invite.decline": "Decline",
     "invite.dismiss": "Dismiss",

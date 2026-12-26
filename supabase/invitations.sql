@@ -8,8 +8,6 @@
 -- (Also folded into schema.sql for fresh installs.)
 -- Run supabase/change-requests.sql first (this file extends its
 -- shares_connection / guard functions).
--- Afterwards run supabase/invitation-recovery.sql so an invitee who
--- lost the link can still accept just by logging in.
 --
 -- Only the SHA-256 hash of the invitation token is stored; the raw token
 -- is returned exactly once by create_invitation and lives only in the
@@ -43,33 +41,6 @@ create index if not exists invitations_inviter_idx
   on public.invitations (inviter_id, status);
 create index if not exists invitations_person_idx
   on public.invitations (tree_id, person_id, status);
-
--- One pending invitation per person and per email within a tree, so
--- the same persona can never be joined by two accounts from two
--- invitation links. First revoke older duplicates (keep the newest
--- per person, then per email) so the unique indexes can be created
--- on databases that already have duplicates. Safe to re-run.
-update public.invitations i
-   set status = 'revoked', decided_at = now()
- where i.status = 'pending'
-   and exists (select 1 from public.invitations newer
-                where newer.tree_id = i.tree_id
-                  and newer.person_id = i.person_id
-                  and newer.status = 'pending'
-                  and (newer.created_at, newer.id) > (i.created_at, i.id));
-update public.invitations i
-   set status = 'revoked', decided_at = now()
- where i.status = 'pending'
-   and exists (select 1 from public.invitations newer
-                where newer.tree_id = i.tree_id
-                  and lower(newer.email::text) = lower(i.email::text)
-                  and newer.status = 'pending'
-                  and (newer.created_at, newer.id) > (i.created_at, i.id));
-create unique index if not exists invitations_one_pending_per_person
-  on public.invitations (tree_id, person_id) where status = 'pending';
-create unique index if not exists invitations_one_pending_per_email
-  on public.invitations (tree_id, (lower(email::text)))
-  where status = 'pending';
 
 drop trigger if exists invitations_set_updated_at on public.invitations;
 create trigger invitations_set_updated_at
@@ -129,15 +100,6 @@ begin
   if v_person.linked_user_id is not null then
     raise exception 'This person is already linked to a user account';
   end if;
-  -- The invited email must not already be an account linked to a
-  -- different person in this tree (one account, one persona per tree).
-  if exists (select 1 from public.persons p
-              join auth.users u on u.id = p.linked_user_id
-             where p.tree_id = p_tree_id and p.id <> p_person_id
-               and lower(u.email) = v_email) then
-    raise exception
-      'That email already has an account linked to another person in this tree';
-  end if;
 
   -- Sanity cap so a leaked session cannot spam invitations.
   if (select count(*) from public.invitations i
@@ -146,16 +108,11 @@ begin
     raise exception 'You already have 20 pending invitations — revoke some first';
   end if;
 
-  -- One live invitation per person AND per email in a tree: a fresh
-  -- invite supersedes every older pending link for this person
-  -- (whatever email it went to) and for this email (whatever person
-  -- it was for), so two accounts can never both join from invitations
-  -- for the same persona. Partial unique indexes below enforce this
-  -- even against direct inserts.
+  -- A fresh invite to the same person+email supersedes the old link.
   update public.invitations
      set status = 'revoked', decided_at = now()
-   where tree_id = p_tree_id and status = 'pending'
-     and (person_id = p_person_id or lower(email::text) = v_email);
+   where tree_id = p_tree_id and person_id = p_person_id
+     and lower(email::text) = v_email and status = 'pending';
 
   -- 2 x UUIDv4 hex = 64 chars, ~244 bits of entropy.
   v_token := replace(gen_random_uuid()::text, '-', '')
@@ -182,10 +139,7 @@ $$;
 
 -- Minimal preview for the landing page, callable before login. Reveals
 -- only who invited you and as whom — never the invited email or any
--- other tree data. For a signed-in caller it also reports is_inviter
--- and email_matches (booleans only) so the banner can avoid offering
--- Accept to the inviter or to the wrong account. Unknown tokens just
--- return found=false. Safe to re-run (create or replace).
+-- other tree data. Unknown tokens just return found=false.
 create or replace function public.get_invitation_preview(p_token text)
 returns jsonb
 language plpgsql stable security definer set search_path = ''
@@ -216,12 +170,12 @@ begin
     'inviter_username', (select p.username::text from public.profiles p
                           where p.id = v_inv.inviter_id),
     'expires_at', v_inv.expires_at,
-    'is_inviter', coalesce(auth.uid() = v_inv.inviter_id, false),
-    'email_matches', case when auth.uid() is null then null
-      else exists (select 1 from auth.users u
-                    where u.id = auth.uid()
-                      and lower(u.email) = lower(v_inv.email::text))
-      end
+    -- The token holder received this at the invited address, so echoing
+    -- it back to prefill the login/signup form leaks nothing new.
+    'email', v_inv.email::text,
+    'has_account', exists (
+      select 1 from auth.users u
+       where lower(u.email) = lower(v_inv.email::text))
   );
 end;
 $$;
@@ -304,11 +258,6 @@ begin
   select * into v_my_tree from public.family_trees t
    where t.owner_id = auth.uid();
   if found and v_my_tree.id <> v_inv.tree_id then
-    -- Mutual view access: the inviter can now see the acceptor's
-    -- tree too, so the connection merges both ways at this person.
-    insert into public.tree_members (tree_id, user_id, role, invited_by)
-    values (v_my_tree.id, v_inv.inviter_id, 'viewer', auth.uid())
-    on conflict (tree_id, user_id) do nothing;
     select * into v_my_person from public.persons p
      where p.tree_id = v_my_tree.id and p.linked_user_id = auth.uid();
     if found and not exists (
@@ -361,15 +310,6 @@ begin
   update public.invitations
      set status = 'accepted', accepted_by = auth.uid(), decided_at = now()
    where id = v_inv.id;
-
-  -- Belt and braces for rows created before the one-pending rule:
-  -- accepting kills every other pending link for this person/email.
-  update public.invitations
-     set status = 'revoked', decided_at = now()
-   where tree_id = v_inv.tree_id and status = 'pending'
-     and id <> v_inv.id
-     and (person_id = v_inv.person_id
-          or lower(email::text) = lower(v_inv.email::text));
 
   return jsonb_build_object(
     'tree_id', v_inv.tree_id,

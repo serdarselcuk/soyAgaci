@@ -4,23 +4,23 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261226b";
-import { classifyIdentifier } from "./identifier.js?v=20261226b";
+  from "./importer.js?v=20261226c";
+import { classifyIdentifier } from "./identifier.js?v=20261226c";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261226b";
-import { nodeInteraction } from "./interaction.js?v=20261226b";
+  from "./tree3d.js?v=20261226c";
+import { nodeInteraction } from "./interaction.js?v=20261226c";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary,
          closestApprover }
-  from "./editing.js?v=20261226b";
+  from "./editing.js?v=20261226c";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261226b";
+  from "./i18n.js?v=20261226c";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, effectiveInviteStatus, invitePreviewState,
          authLandingType }
-  from "./invitations.js?v=20261226b";
+  from "./invitations.js?v=20261226c";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -2491,6 +2491,13 @@ async function loadInvitePreview() {
     return;
   }
   state.invitePreview = data;
+  // Prefill the invited email and open the right tab: existing account
+  // -> "I have an account", new person -> "I'm new here" (create account).
+  if (!state.user && data?.found && data.status === "pending" && data.email) {
+    const emailInput = $("email");
+    if (emailInput && !emailInput.value) emailInput.value = data.email;
+    setAuthMode(data.has_account ? "login" : "signup");
+  }
   // Dead links shouldn't follow the user around; keep the preview so
   // the banner can explain, but drop the stored token.
   if (invitePreviewState(data, { loggedIn: Boolean(state.user) }) !==
