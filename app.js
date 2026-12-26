@@ -4,23 +4,23 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261226e";
-import { classifyIdentifier } from "./identifier.js?v=20261226e";
+  from "./importer.js?v=20261226f";
+import { classifyIdentifier } from "./identifier.js?v=20261226f";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261226e";
-import { nodeInteraction } from "./interaction.js?v=20261226e";
+  from "./tree3d.js?v=20261226f";
+import { nodeInteraction } from "./interaction.js?v=20261226f";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary,
          closestApprover }
-  from "./editing.js?v=20261226e";
+  from "./editing.js?v=20261226f";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261226e";
+  from "./i18n.js?v=20261226f";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, effectiveInviteStatus, invitePreviewState,
          authLandingType }
-  from "./invitations.js?v=20261226e";
+  from "./invitations.js?v=20261226f";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -2718,7 +2718,9 @@ async function handleAuth(event) {
     if (state.authMode === "signup") {
       const { data, error } = await supabase.auth.signUp({
         email: identifier, password,
-        options: { data: {
+        options: {
+          emailRedirectTo: window.location.origin + window.location.pathname,
+          data: {
           username: $("username").value.trim(),
           display_name: $("displayName").value.trim(),
         } },
