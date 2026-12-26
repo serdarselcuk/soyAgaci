@@ -4,23 +4,23 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261226f";
-import { classifyIdentifier } from "./identifier.js?v=20261226f";
+  from "./importer.js?v=20261226g";
+import { classifyIdentifier } from "./identifier.js?v=20261226g";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261226f";
-import { nodeInteraction } from "./interaction.js?v=20261226f";
+  from "./tree3d.js?v=20261226g";
+import { nodeInteraction } from "./interaction.js?v=20261226g";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary,
          closestApprover }
-  from "./editing.js?v=20261226f";
+  from "./editing.js?v=20261226g";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261226f";
+  from "./i18n.js?v=20261226g";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, effectiveInviteStatus, invitePreviewState,
          authLandingType }
-  from "./invitations.js?v=20261226f";
+  from "./invitations.js?v=20261226g";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);

@@ -46,10 +46,6 @@ label.check input { width: auto; margin-top: .3rem; }
 .lang-switch button.active { background: #fff; color: var(--green); }
 .demo-banner { background: #fdf3d7; border-bottom: 1px solid var(--line);
   padding: .6rem 1.2rem; font-size: .95rem; }
-.boot-loading { padding: 2.5rem 1.2rem; text-align: center; color: var(--muted, #666); }
-.boot-error { background: #fde8e8; border-bottom: 1px solid var(--line);
-  padding: .8rem 1.2rem; font-size: .95rem; }
-.boot-error button { margin-left: .6rem; }
 
 .auth-wrap { display: grid; place-items: center; padding: 2.5rem 1rem; }
 .card { background: var(--card); border: 1px solid var(--line);
@@ -63,23 +59,10 @@ label.check input { width: auto; margin-top: .3rem; }
   transform: translateY(-50%); background: none; border: none;
   cursor: pointer; font-size: 1.05rem; padding: .3rem; line-height: 1; }
 .auth-card .primary { width: 100%; margin-top: .6rem; }
-/* Log in + Forgot password: side by side when the card is wide
-   enough, stacked with a gap when it isn't. In signup mode the
-   forgot button is hidden and the submit takes the full row. */
-.auth-actions { display: flex; flex-wrap: wrap; gap: .6rem;
-  margin-top: .6rem; }
-.auth-actions .primary { flex: 1 1 10rem; width: auto; margin-top: 0; }
-.auth-actions #forgotPassword { flex: 1 1 10rem; }
 
-/* Segmented mode switch — deliberately not button-like, so the only
-   primary action on the card is the submit button below. */
-.tabs { display: flex; gap: .25rem; margin: .8rem 0; padding: .25rem;
-  background: var(--bg); border: 1px solid var(--line); border-radius: 999px; }
-.tab { flex: 1; border: 0; border-radius: 999px; background: transparent;
-  color: var(--muted); font-weight: 600; padding: .4rem .6rem; }
-.tab:hover { border-color: transparent; color: var(--ink); }
-.tab.active { background: var(--card); color: var(--green);
-  box-shadow: 0 1px 4px rgba(60, 50, 20, .15); }
+.tabs { display: flex; gap: .4rem; margin: .8rem 0; }
+.tab { border-radius: 999px; }
+.tab.active { background: var(--green); color: #fff; border-color: var(--green); }
 .badge { background: var(--accent); color: #fff; border-radius: 999px;
   padding: 0 .45rem; font-size: .8rem; }
 
@@ -186,24 +169,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .rel-block h4 { margin: .2rem 0 .45rem; }
 .rel-row { display: flex; gap: .4rem; align-items: stretch; margin-bottom: .4rem; }
 .rel-row .details-rel { flex: 1; margin-bottom: 0; }
-.rel-picker { position: relative; margin: .45rem 0; }
-.rel-picker input { margin-top: 0; }
-.rel-menu { position: absolute; left: 0; right: 0; top: calc(100% + .25rem);
-  z-index: 60; background: var(--card); border: 1px solid var(--line);
-  border-radius: 12px; box-shadow: 0 14px 34px rgba(30, 25, 10, .22);
-  padding: .3rem; max-height: 320px; overflow-y: auto; }
-.rel-item { display: flex; align-items: center; gap: .55rem; width: 100%;
-  text-align: left; border: 0; background: transparent;
-  padding: .45rem .55rem; border-radius: 8px; }
-.rel-item.active, .rel-item:hover { background: #f1e8d2; }
-.rel-item-new { font-weight: 700; color: var(--green);
-  border-bottom: 1px dashed var(--line); border-radius: 8px 8px 0 0; }
-.rel-plus { display: inline-grid; place-items: center; width: 28px;
-  height: 28px; border-radius: 50%; background: var(--green);
-  color: #fff; flex: 0 0 auto; font-size: 1rem; line-height: 1; }
-.avatar-small { width: 28px; height: 28px; font-size: .68rem; }
-.rel-nomatch { margin: .4rem .55rem; color: var(--muted);
-  font-size: .88rem; }
+.rel-add { display: flex; gap: .4rem; margin: .45rem 0; }
+.rel-add input { margin-top: 0; }
+.rel-new { display: flex; gap: .4rem; margin: .45rem 0; }
+.rel-new input { margin-top: 0; }
 .change-photo-preview { width: 96px; height: 96px; border-radius: 50%;
   object-fit: cover; border: 3px solid #d9a441; display: block;
   margin: .5rem 0; }
@@ -230,7 +199,6 @@ a.button { font: inherit; border: 1px solid var(--line); background: var(--card)
   text-decoration: none; display: inline-block; }
 a.button:hover { border-color: var(--green-2); }
 
-/* Node context menu (right-click / long-press) */
 .node-menu { position: fixed; z-index: 70; min-width: 210px;
   background: var(--card); border: 1px solid var(--line);
   border-radius: 12px; box-shadow: 0 14px 36px rgba(30,25,10,.35);
@@ -241,3 +209,7 @@ a.button:hover { border-color: var(--green-2); }
   color: inherit; }
 .node-menu button:hover:not(:disabled) { background: rgba(217,164,65,.16); }
 .node-menu button:disabled { opacity: .45; cursor: default; }
+
+.auth-actions { display: flex; gap: .6rem; flex-wrap: wrap; }
+.auth-actions .primary { flex: 1 1 10rem; }
+.auth-actions #forgotPassword { flex: 0 1 auto; }
