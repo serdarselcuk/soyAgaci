@@ -4,22 +4,23 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261226a";
-import { classifyIdentifier } from "./identifier.js?v=20261226a";
+  from "./importer.js?v=20261226b";
+import { classifyIdentifier } from "./identifier.js?v=20261226b";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
          initialExpansion, revealExpansion }
-  from "./tree3d.js?v=20261226a";
-import { nodeInteraction } from "./interaction.js?v=20261226a";
+  from "./tree3d.js?v=20261226b";
+import { nodeInteraction } from "./interaction.js?v=20261226b";
 import { validatePersonEdit, diffPerson, detectApprover,
-         wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261226a";
+         wouldCreateCycle, planRelationshipChange, buildChangeSummary,
+         closestApprover }
+  from "./editing.js?v=20261226b";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261226a";
+  from "./i18n.js?v=20261226b";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
          mailtoLink, effectiveInviteStatus, invitePreviewState,
          authLandingType }
-  from "./invitations.js?v=20261226a";
+  from "./invitations.js?v=20261226b";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -1315,6 +1316,17 @@ function approverFor(person) {
     person, currentUserId: state.user.id,
     connections: state.connections,
     connectionRequests: state.requests, treeOwners,
+  }) || closestInfoFor(person)?.approverId || null;
+}
+
+// Closest-account rule: someone with an account strictly closer to this
+// person than the editor must approve (e.g. mother approves edits to
+// her own father). Ties and editor-closest edit directly.
+function closestInfoFor(person) {
+  if (!isLive || !person) return null;
+  return closestApprover({
+    person, persons: state.persons, parentChild: state.parentChild,
+    partnerships: state.partnerships, currentUserId: state.user.id,
   });
 }
 const usernameFor = (userId) =>
@@ -1351,6 +1363,13 @@ async function submitPersonChange({ person, changeType, payload = {},
   if (!approverId) {
     await direct();
     return "applied";
+  }
+  const closest = closestInfoFor(person);
+  if (closest && closest.approverId === approverId) {
+    const ok = confirm(t("change.closestPopup", {
+      approver: approverLabel(approverId), person: fullName(person),
+    }));
+    if (!ok) return "cancelled";
   }
   await createChangeRequest({ anchor: person, changeType, payload, related });
   appSay(t("change.sentForApproval",

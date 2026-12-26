@@ -255,3 +255,50 @@ export function buildChangeSummary({
       return `Change ${personName}${inTree}`;
   }
 }
+
+// --- Closest-account approval -------------------------------------------
+// Distance over the family graph (parent/child/spouse edges = 1 step).
+// The editor may edit directly when nobody with an account is strictly
+// closer to the person than the editor; otherwise the closest account
+// holder must approve. Ties edit directly. Mirrored server-side by
+// supabase/closest-approver.sql (private.person_approver).
+export function familyDistances({ startId, parentChild = [], partnerships = [] } = {}) {
+  const adj = new Map();
+  const link = (a, b) => {
+    if (!a || !b || a === b) return;
+    if (!adj.has(a)) adj.set(a, new Set());
+    if (!adj.has(b)) adj.set(b, new Set());
+    adj.get(a).add(b); adj.get(b).add(a);
+  };
+  for (const r of parentChild) link(r.parent_id, r.child_id);
+  for (const r of partnerships) link(r.person_a_id, r.person_b_id);
+  const dist = new Map([[startId, 0]]);
+  const queue = [startId];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const next of adj.get(cur) || []) {
+      if (!dist.has(next)) { dist.set(next, dist.get(cur) + 1); queue.push(next); }
+    }
+  }
+  return dist;
+}
+
+export function closestApprover({ person, persons = [], parentChild = [],
+                                  partnerships = [], currentUserId } = {}) {
+  if (!person || !currentUserId) return null;
+  const dist = familyDistances({ startId: person.id, parentChild, partnerships });
+  let editorDistance = Infinity;
+  let best = null;
+  for (const p of persons) {
+    if (!p.linked_user_id || !dist.has(p.id)) continue;
+    const d = dist.get(p.id);
+    if (p.linked_user_id === currentUserId) {
+      editorDistance = Math.min(editorDistance, d);
+    } else if (!best || d < best.distance ||
+               (d === best.distance && p.linked_user_id < best.approverId)) {
+      best = { approverId: p.linked_user_id, approverPersonId: p.id, distance: d };
+    }
+  }
+  if (!best || best.distance >= editorDistance) return null;
+  return { ...best, editorDistance };
+}
