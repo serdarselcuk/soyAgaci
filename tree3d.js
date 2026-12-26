@@ -86,9 +86,49 @@ export function ancestorsOf(id, graph) {
   return chain;
 }
 
-const UNIT = 2.2;        // horizontal space per person
-const SPOUSE_DX = 1.55;  // spouse offset from the main person
-const LEVEL_DY = 3.4;    // vertical drop per generation
+// Node sizes and the clear padding kept between neighbouring node
+// circles. Every layout spacing below is derived from these, so
+// circles never touch: siblings sit a diameter + padding apart,
+// spouses are spaced for the worst case (the big "me" node beside a
+// normal spouse), and generations leave room for the name label
+// hanging under the parent node.
+export const NODE_DIAMETER = 2.05;        // normal node sprite diameter
+export const FOCUS_NODE_DIAMETER = 2.5;   // focus node
+export const ME_NODE_DIAMETER = 2.95;     // "this is me" node
+export const NODE_PADDING = 0.75;         // clear space between circles
+export const CONNECTOR_GAP = 0.12;        // line ends stop this far
+                                          // outside a node's circle
+export const LABEL_OFFSET = 0.55;         // label centre below circle edge
+export const LABEL_HALF_HEIGHT = 0.5;     // half the tallest label sprite
+export const UNIT = NODE_DIAMETER + NODE_PADDING;
+export const SPOUSE_DX =
+  (ME_NODE_DIAMETER + NODE_DIAMETER) / 2 + NODE_PADDING;
+export const LEVEL_DY = ME_NODE_DIAMETER / 2 + LABEL_OFFSET +
+  LABEL_HALF_HEIGHT + NODE_PADDING + NODE_DIAMETER / 2;
+
+// Radius of a person's node circle ("me" and focus nodes are bigger).
+export function nodeRadiusFor(id, { meId = null, focusId = null } = {}) {
+  if (id && id === meId) return ME_NODE_DIAMETER / 2;
+  if (id && id === focusId) return FOCUS_NODE_DIAMETER / 2;
+  return NODE_DIAMETER / 2;
+}
+
+// Trim a straight segment so each end stops `fromClear` / `toClear`
+// away from its endpoint (pass radius + CONNECTOR_GAP for an end that
+// touches a node, 0 for a free end). Returns null when the nodes are
+// so close the trimmed segment would vanish or invert.
+export function trimSegmentEnds(from, to, fromClear = 0, toClear = 0) {
+  const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+  const length = Math.hypot(dx, dy, dz);
+  if (length <= fromClear + toClear + 0.01) return null;
+  const ux = dx / length, uy = dy / length, uz = dz / length;
+  return {
+    from: { x: from.x + ux * fromClear, y: from.y + uy * fromClear,
+            z: from.z + uz * fromClear },
+    to: { x: to.x - ux * toClear, y: to.y - uy * toClear,
+          z: to.z - uz * toClear },
+  };
+}
 
 // The person in this tree linked to a login account ("this is me"), if any.
 export function linkedPerson(persons, userId) {
@@ -158,7 +198,7 @@ export function revealExpansion(focusId, targetId, graph,
 // the visible set only, generation = Y (parents above focus, children
 // below), siblings spread on X, modest non-cumulative Z per branch.
 export function computeLayout({ persons, parentChild, partnerships,
-                                rootId = null, focusId = null,
+                                rootId = null, focusId = null, meId = null,
                                 expanded = new Set(),
                                 expandedChildren = null,
                                 expandedParents = new Set(),
@@ -306,7 +346,15 @@ export function computeLayout({ persons, parentChild, partnerships,
     if (widthMemo.has(id)) return widthMemo.get(id);
     if (seen.has(id)) return UNIT; // cycle guard
     seen.add(id);
-    const unitWidth = UNIT + (ridingSpouses.get(id)?.length || 0) * SPOUSE_DX;
+    // A unit holding the bigger me/focus node reserves the extra
+    // radius on both sides, so its circle keeps the same padding
+    // from the neighbouring unit as a normal node's does.
+    const bigExtra = Math.max(0, ...[id, ...(ridingSpouses.get(id) || [])]
+      .map((member) =>
+        nodeRadiusFor(member, { meId, focusId: focus }) -
+        NODE_DIAMETER / 2)) * 2;
+    const unitWidth = UNIT + bigExtra +
+      (ridingSpouses.get(id)?.length || 0) * SPOUSE_DX;
     const kidsWidth = unitKids(id)
       .reduce((sum, c) => sum + subtreeWidth(c, seen), 0);
     const width = Math.max(unitWidth, kidsWidth);
@@ -389,7 +437,17 @@ export function computeLayout({ persons, parentChild, partnerships,
 // A child with one visible parent drops from that parent the same
 // way. Returns straight segments { from, to, kind } where kind is
 // "couple" (the parents' joining line) or "child" (drop/bus/stub).
-export function connectorSegments({ positions, graph, visible }) {
+// Every end that touches a node is trimmed to stop at that node's
+// circle edge plus CONNECTOR_GAP, so no line crosses a circle.
+// `radiusOf` (function id -> radius, or a Map) gives per-node radii
+// for the bigger me/focus nodes; default is the normal radius.
+export function connectorSegments({ positions, graph, visible,
+                                    radiusOf = null }) {
+  const radius = (id) => {
+    const r = typeof radiusOf === "function" ? radiusOf(id)
+      : radiusOf?.get?.(id);
+    return Number.isFinite(r) && r > 0 ? r : NODE_DIAMETER / 2;
+  };
   const segments = [];
   const groups = new Map(); // visible-parent key -> { parents, children }
   for (const id of visible) {
@@ -402,6 +460,12 @@ export function connectorSegments({ positions, graph, visible }) {
     groups.get(key).children.push(id);
   }
   const seg = (from, to, kind) => segments.push({ from, to, kind });
+  // Segment with node-touching ends trimmed outside their circles;
+  // skipped entirely if trimming would make it vanish.
+  const segTrimmed = (from, to, kind, fromClear = 0, toClear = 0) => {
+    const trimmed = trimSegmentEnds(from, to, fromClear, toClear);
+    if (trimmed) seg(trimmed.from, trimmed.to, kind);
+  };
   for (const { parents, children } of groups.values()) {
     const parentPts = parents.map((p) => positions.get(p));
     const childPts = children.map((c) => positions.get(c));
@@ -410,16 +474,39 @@ export function connectorSegments({ positions, graph, visible }) {
       y: parentPts.reduce((s, p) => s + p.y, 0) / parentPts.length,
       z: parentPts.reduce((s, p) => s + p.z, 0) / parentPts.length,
     };
-    // Parents first: join them with a line.
+    // Parents first: join them with a line that stays out of both
+    // circles.
     for (let i = 1; i < parentPts.length; i++) {
-      seg(parentPts[0], parentPts[i], "couple");
+      segTrimmed(parentPts[0], parentPts[i], "couple",
+                 radius(parents[0]) + CONNECTOR_GAP,
+                 radius(parents[i]) + CONNECTOR_GAP);
     }
     const childY = Math.max(...childPts.map((p) => p.y));
     const busY = anchor.y + (childY - anchor.y) * 0.52;
     const busZ = (anchor.z +
       childPts.reduce((s, p) => s + p.z, 0) / childPts.length) / 2;
-    // Drop from the parents' midpoint to the sibling bus.
-    seg(anchor, { x: anchor.x, y: busY, z: busZ }, "child");
+    // Drop from the parents' midpoint to the sibling bus. With one
+    // parent the anchor is that parent's centre, so trim the start
+    // outside their circle; with two, start at the midpoint, lowered
+    // just enough to clear both circles if it would touch one.
+    const busPoint = { x: anchor.x, y: busY, z: busZ };
+    if (parents.length === 1) {
+      segTrimmed(anchor, busPoint, "child",
+                 radius(parents[0]) + CONNECTOR_GAP, 0);
+    } else {
+      let drop = 0;
+      parents.forEach((parent, i) => {
+        const clear = radius(parent) + CONNECTOR_GAP;
+        const dx = Math.abs(anchor.x - parentPts[i].x);
+        const dz = Math.abs(anchor.z - parentPts[i].z);
+        const flat = Math.hypot(dx, dz);
+        if (flat < clear) {
+          drop = Math.max(drop, Math.sqrt(clear * clear - flat * flat));
+        }
+      });
+      const start = { x: anchor.x, y: anchor.y - drop, z: anchor.z };
+      if (start.y > busY + 0.01) seg(start, busPoint, "child");
+    }
     // The bus spans the children (and the drop point).
     const xs = [anchor.x, ...childPts.map((p) => p.x)];
     const minX = Math.min(...xs), maxX = Math.max(...xs);
@@ -427,10 +514,13 @@ export function connectorSegments({ positions, graph, visible }) {
       seg({ x: minX, y: busY, z: busZ },
           { x: maxX, y: busY, z: busZ }, "child");
     }
-    // Stubs from the bus down to each child.
-    for (const child of childPts) {
-      seg({ x: child.x, y: busY, z: busZ }, child, "child");
-    }
+    // Stubs from the bus down to each child, stopping outside the
+    // child's circle.
+    children.forEach((childId, i) => {
+      const child = childPts[i];
+      segTrimmed({ x: child.x, y: busY, z: busZ }, child, "child",
+                 0, radius(childId) + CONNECTOR_GAP);
+    });
   }
   return segments;
 }
@@ -791,8 +881,8 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
                            expandAll = false, photoUrlFor,
                            labels = {} }) {
     layout = computeLayout({ persons, parentChild, partnerships,
-                             rootId, focusId, expanded, expandedChildren,
-                             expandedParents, expandAll });
+                             rootId, focusId, meId, expanded,
+                             expandedChildren, expandedParents, expandAll });
     layout.meId = meId;
     layout.selectedId = selectedId;
     disposeGroup();
@@ -808,7 +898,10 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
     // first, drop from their midpoint to a sibling bus, stubs to the
     // children. Partnerships with no visible child keep the dashed
     // curve; with children, the couple segment is their joining line.
-    const segments = connectorSegments({ positions, graph, visible });
+    const radiusOf = (id) =>
+      nodeRadiusFor(id, { meId, focusId: layout.focus });
+    const segments = connectorSegments({ positions, graph, visible,
+                                         radiusOf });
     const couplePairs = new Set();
     for (const id of visible) {
       const parents = (graph.parentsOf.get(id) || [])
@@ -841,7 +934,16 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
       seenPairs.add(key);
       const a = positions.get(rel.person_a_id);
       const b = positions.get(rel.person_b_id);
-      if (a && b) group.add(curveLine(a, b, lineMatSpouse));
+      if (a && b) {
+        // Dashed partnership curve also stops outside both circles.
+        const trimmed = trimSegmentEnds(
+          a, b,
+          radiusOf(rel.person_a_id) + CONNECTOR_GAP,
+          radiusOf(rel.person_b_id) + CONNECTOR_GAP);
+        if (trimmed) {
+          group.add(curveLine(trimmed.from, trimmed.to, lineMatSpouse));
+        }
+      }
     }
 
     // Nodes
@@ -859,7 +961,7 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
         const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
           map: tex, transparent: true, depthWrite: false,
         }));
-        const scale = isMe ? 2.95 : id === layout.focus ? 2.5 : 2.05;
+        const scale = radiusOf(id) * 2;
         const shadow = new THREE.Sprite(shadowMaterial);
         shadow.scale.set(scale * 1.18, scale * 1.18, 1);
         shadow.position.set(pos.x + scale * 0.10,
@@ -884,7 +986,7 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
         }));
         label.userData.ownTexture = true;
         label.scale.set(3.4, (years(person) || isMe) ? 1.0 : 0.7, 1);
-        label.position.set(pos.x, pos.y - scale / 2 - 0.55, pos.z);
+        label.position.set(pos.x, pos.y - scale / 2 - LABEL_OFFSET, pos.z);
         group.add(label);
 
         // Open/close badges on the node itself: bottom-right toggles
@@ -936,7 +1038,7 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
   function focusPerson(id, options = {}) {
     const pos = layout?.positions.get(id);
     if (!pos) return false;
-    const { gentle = false, distance = 15 } =
+    const { gentle = false, distance = 17 } =
       typeof options === "number" ? { distance: options } : options;
     const target = new THREE.Vector3(pos.x, pos.y, pos.z);
     if (gentle) {
@@ -944,7 +1046,7 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
       // camera where it is instead of yanking the view around.
       const targetGap = controls.target.distanceTo(target);
       const camGap = camera.position.distanceTo(target);
-      if (targetGap < 7 && camGap < 24) {
+      if (targetGap < 8 && camGap < 27) {
         camAnim = {
           fromPos: camera.position.clone(),
           toPos: camera.position.clone(),
@@ -970,8 +1072,8 @@ export async function createTree3D(container, { onNodeGesture } = {}) {
     const spreadY = Math.max(...pts.map((p) => Math.abs(p.y - centre.y)), 4);
     // Frame the neighbourhood, but never zoom out to fit a whole
     // expanded tree into a distant queue — cap the distance.
-    const distance = Math.min(46, Math.max(24,
-      spreadX * 1.25 + 12, spreadY * 2.2 + 14));
+    const distance = Math.min(46, Math.max(26,
+      spreadX * 1.35 + 12, spreadY * 2.2 + 14));
     camAnim = {
       fromPos: camera.position.clone(),
       toPos: target.clone().add(new THREE.Vector3(0, 3.5, distance)),
