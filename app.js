@@ -4,29 +4,22 @@
 // defining the persona-to-persona link — can be tried before setup.
 
 import { buildImportPlan, matchPhotoFiles, looksLikeLegacySheet }
-  from "./importer.js?v=20261224a";
-import { classifyIdentifier, isAutoUsername, validateUsername }
-  from "./identifier.js?v=20261224a";
+  from "./importer.js?v=20261226a";
+import { classifyIdentifier } from "./identifier.js?v=20261226a";
 import { buildGraph, pickRoot, createTree3D, linkedPerson,
-         initialExpansion, revealExpansion,
-         toggleChildrenSet, toggleParentsSet }
-  from "./tree3d.js?v=20261224a";
-import { nodeInteraction } from "./interaction.js?v=20261224a";
+         initialExpansion, revealExpansion }
+  from "./tree3d.js?v=20261226a";
+import { nodeInteraction } from "./interaction.js?v=20261226a";
 import { validatePersonEdit, diffPerson, detectApprover,
          wouldCreateCycle, planRelationshipChange, buildChangeSummary }
-  from "./editing.js?v=20261224a";
+  from "./editing.js?v=20261226a";
 import { t, setLanguage, getLanguage, resolveLanguage, applyTranslations,
          formatDate, formatDateTime, formatNumber }
-  from "./i18n.js?v=20261224a";
+  from "./i18n.js?v=20261226a";
 import { INVITE_TOKEN_KEY, validateEmail, buildAcceptUrl, parseInviteToken,
-         mailtoLink, normalizeInviteOutcome, hasUsableInviteOutcome,
-         effectiveInviteStatus, invitePreviewState, inviteErrorKey,
-         chooseRecoveryPrompt, isMissingRpcError }
-  from "./invitations.js?v=20261224a";
-import { splitFullName, searchPersons, exactNameMatches, foldName }
-  from "./relpicker.js?v=20261224a";
-import { mergeTreeData, connectionsForPerson }
-  from "./merge.js?v=20261224a";
+         mailtoLink, effectiveInviteStatus, invitePreviewState,
+         authLandingType }
+  from "./invitations.js?v=20261226a";
 
 const config = window.FAMILY_TREE_CONFIG || {};
 const isLive = Boolean(config.supabaseUrl && config.supabaseAnonKey);
@@ -49,23 +42,6 @@ const genderLabel = (g) =>
     ? t(`gender.${g}`) : g;
 
 let supabase = null;
-// Set by the relation picker when it opens the add-new-person dialog:
-// creates the person and links them to the details-panel subject.
-let newPersonSubmit = null;
-let newPersonExcludeId = null;
-
-function updateNewPersonDuplicate() {
-  const first = $("npFirst").value.trim();
-  const last = $("npLast").value.trim();
-  const dupes = exactNameMatches(state.persons, first, last,
-                                 { excludeId: newPersonExcludeId });
-  const box = $("newPersonDuplicate");
-  box.hidden = !dupes.length;
-  if (dupes.length) {
-    box.textContent = t("newPerson.duplicate",
-                        { name: `${first} ${last}`.trim() });
-  }
-}
 const state = {
   user: null, profile: null, trees: [], currentTree: null,
   persons: [], parentChild: [], partnerships: [],
@@ -73,13 +49,11 @@ const state = {
   changeRequestsUnavailable: false, invitationsUnavailable: false,
   profilesById: {}, changePhotoUrls: {},
   inviteToken: null, invitePreview: null, inviteMessage: "",
-  pendingInvitation: null, // pending invite for my email, found by login
+  mustSetPassword: false,
   recipient: null, accepting: null,
-  authMode: "login", authSubmitting: false, resetSubmitting: false,
-  photoUrls: {}, photoNotice: "",
+  authMode: "login", photoUrls: {}, photoNotice: "",
   expanded: new Set(), expandedParents: new Set(), expandAll: false,
   expandedTreeId: null, expansionKey: null, activeView: "tree",
-  focusOverrideId: null,
   selectedPersonId: null, detailsOpen: false, detailsPersonId: null,
   mePickerOpen: false,
 };
@@ -91,61 +65,12 @@ function say(id, text, isError = false) {
 }
 const appSay = (text, e) => say("appMessage", text, e);
 
-// --- Boot hardening --------------------------------------------------------
-// Both views start hidden; if startup fails or hangs the user must see
-// an explanation + reload, never a header-only page. index.html shows
-// #bootLoading by default and runs an 8s watchdog for module-load
-// failures; markBooted() (called whenever a view renders) clears both.
-function markBooted() {
-  window.__soyBooted = true;
-  if (window.__soyBootTimer) clearTimeout(window.__soyBootTimer);
-  const loading = $("bootLoading");
-  if (loading) loading.hidden = true;
-}
-function showBootError(error) {
-  console.error("Boot error:", error);
-  markBooted();
-  const banner = $("bootError");
-  if (banner) {
-    banner.innerHTML =
-      `${esc(t("app.bootError", { detail: error?.message || String(error) }))}
-       <button type="button" id="bootReloadBtn">${esc(t("app.reload"))}</button>`;
-    banner.hidden = false;
-    $("bootReloadBtn")?.addEventListener("click", () => location.reload());
-  }
-  // Always leave a usable view on screen.
-  $("authView").hidden = Boolean(state.user);
-  $("appView").hidden = !state.user;
-}
-function withTimeout(promise, ms, label) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => setTimeout(
-      () => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms)),
-  ]);
-}
-
 // --- Language preference ---------------------------------------------------
 // Resolution: profile preference > localStorage > browser language.
 // localStorage always persists the choice; logged-in users also save it
 // to profiles.preferred_language (best effort: the UI keeps working
 // before supabase/language-preference.sql has been run).
 const LANG_KEY = "soyAgaciLanguage";
-// Remember the last used login identifier (email/username only, never
-// the password) so a refresh doesn't leave an empty identifier next
-// to a password-manager-filled password.
-const IDENTIFIER_KEY = "soyAgaciIdentifier";
-function rememberIdentifier(identifier) {
-  try { localStorage.setItem(IDENTIFIER_KEY, identifier); } catch {}
-}
-function prefillIdentifier() {
-  const field = $("email");
-  if (!field || field.value) return;
-  try {
-    const saved = localStorage.getItem(IDENTIFIER_KEY);
-    if (saved) field.value = saved;
-  } catch {}
-}
 const storedLanguage = () => {
   try { return localStorage.getItem(LANG_KEY); } catch { return null; }
 };
@@ -167,14 +92,12 @@ function applyLanguage(language, { rerender = true } = {}) {
     importName.value = t("import.defaultTreeName");
   }
   setAuthMode(state.authMode);
-  updateResetSubmit();
   if (!rerender) return;
   const wasEditing = state.detailsOpen &&
     document.getElementById("detailsEditForm") &&
     !document.getElementById("detailsEditForm").hidden;
   renderAll();
   renderInviteBanner();
-  if ($("adoptDialog")?.open && adoptCandidate) fillAdoptDialog();
   if (state.detailsOpen && state.detailsPersonId) {
     openPersonDetails(state.detailsPersonId);
     if (wasEditing) $("detailsEditForm").hidden = false;
@@ -209,12 +132,7 @@ async function switchLanguage(language) {
 const ownTree = () =>
   state.trees.find((t) => t.owner_id === state.user?.id) || null;
 // The person in the current tree linked to my login ("this is me").
-// Prefer my persona in the tree being viewed; merged connected
-// trees may contain another persona linked to my login.
-const mePerson = () =>
-  state.persons.find((p) => p.tree_id === state.currentTree?.id &&
-    p.linked_user_id === state.user?.id) ||
-  linkedPerson(state.persons, state.user?.id);
+const mePerson = () => linkedPerson(state.persons, state.user?.id);
 const isOwnCurrentTree = () =>
   Boolean(state.currentTree && state.user &&
           state.currentTree.owner_id === state.user.id);
@@ -398,35 +316,19 @@ async function loadTreeData() {
     state.photoUrls = {}; // demo photos ride on person.photo_data
     return;
   }
-  // Connected trees are merged into this one at their anchor person:
-  // load every tree joined to the current tree by an active
-  // connection (and that we can actually view), then unify.
-  const memberTreeIds = new Set(state.trees.map((t) => t.id));
-  const connectedIds = [...new Set(state.connections
-    .filter((c) => c.status === "active" &&
-      (c.tree_a_id === treeId || c.tree_b_id === treeId))
-    .map((c) => c.tree_a_id === treeId ? c.tree_b_id : c.tree_a_id)
-    .filter((id) => memberTreeIds.has(id)))];
-  const treeIds = [treeId, ...connectedIds];
   const [persons, links, partners] = await Promise.all([
-    supabase.from("persons").select("*").in("tree_id", treeIds)
+    supabase.from("persons").select("*").eq("tree_id", treeId)
       .order("birth_date", { nullsFirst: false }),
-    supabase.from("parent_child").select("*").in("tree_id", treeIds),
-    supabase.from("partnerships").select("*").in("tree_id", treeIds),
+    supabase.from("parent_child").select("*").eq("tree_id", treeId),
+    supabase.from("partnerships").select("*").eq("tree_id", treeId),
   ]);
   for (const r of [persons, links, partners]) if (r.error) throw r.error;
-  const merged = mergeTreeData({
-    currentTreeId: treeId, persons: persons.data,
-    parentChild: links.data, partnerships: partners.data,
-    connections: state.connections,
-  });
-  state.persons = merged.persons;
-  state.parentChild = merged.parentChild;
-  state.partnerships = merged.partnerships;
-  const linkedIds = [...new Set([
-    ...state.persons.map((person) => person.linked_user_id),
-    ...state.trees.map((tree) => tree.owner_id),
-  ].filter((id) => id && id !== state.user.id))];
+  state.persons = persons.data;
+  state.parentChild = links.data;
+  state.partnerships = partners.data;
+  const linkedIds = [...new Set(state.persons
+    .map((person) => person.linked_user_id)
+    .filter((id) => id && id !== state.user.id))];
   if (linkedIds.length) {
     const { data: linkedProfiles } = await supabase
       .from("profiles").select("id, username, display_name")
@@ -533,220 +435,8 @@ async function refresh() {
   } else {
     state.currentTree = state.trees.find((t) => t.id === state.currentTree.id);
   }
-  // Connections first: loadTreeData merges connected trees into the
-  // current one, so it needs the connection definitions.
-  await loadRequestsAndConnections();
-  await loadTreeData();
+  await Promise.all([loadTreeData(), loadRequestsAndConnections()]);
   renderAll();
-  // A pending invitation for my email (lost link / dismissed banner)
-  // outranks the username and adopt/connect prompts below.
-  await checkPendingInvitations();
-  maybeShowChooseUsername();
-  await maybeShowAdoptOrConnect();
-}
-
-// Invited users arrive with an auto-generated username (user_<hex>).
-// Offer the choose-your-username step once per session until they
-// pick one; defer while an invitation acceptance is still on screen.
-let usernamePromptShown = false;
-function maybeShowChooseUsername() {
-  if (!isLive || !state.user || usernamePromptShown) return;
-  if (!isAutoUsername(state.profile?.username)) return;
-  if (state.inviteToken && state.invitePreview?.status === "pending") return;
-  if (state.pendingInvitation) return; // invitation banner first
-  const dialog = $("chooseUsernameDialog");
-  if (!dialog || dialog.open) return;
-  usernamePromptShown = true;
-  const me = mePerson();
-  $("cuDisplayName").value = me ? fullName(me)
-    : (isAutoUsername(state.profile.display_name)
-        ? "" : state.profile.display_name || "");
-  $("cuUsername").value = "";
-  $("cuMessage").textContent = "";
-  dialog.showModal();
-  $("cuUsername").focus();
-}
-
-// ---------------------------------------------------------------------------
-// Invitation recovery + adopt/connect prompts.
-//
-// An invited person can end up not seeing the family tree three ways:
-//   1. the invitation was never accepted (emailed ?invite= token lost
-//      in a redirect, or the banner was dismissed) — no tree shared;
-//   2. they accepted and are linked to a persona in the inviter's
-//      tree, but have no tree of their own — offer adopting it;
-//   3. they accepted, later made their own tree, but the trees were
-//      never connected — they land on their own tree and the family
-//      is not merged into it. Offer connecting the trees.
-// (1) is checked by email on login (my_pending_invitations); (2)/(3)
-// look at personas linked to my account across ALL trees I can view,
-// not just the tree currently open. Each prompt shows once per
-// session; dismissing asks again next login.
-// ---------------------------------------------------------------------------
-let recoveryCheckedFor = null; // user id already checked this session
-const dismissedInvitationIds = new Set();
-
-async function checkPendingInvitations({ force = false } = {}) {
-  if (!isLive || !supabase || !state.user) return;
-  // A live invite-link banner owns the screen; recovery is the
-  // fallback for when there is no token at all.
-  if (state.inviteToken) return;
-  if (!force && recoveryCheckedFor === state.user.id) return;
-  recoveryCheckedFor = state.user.id;
-  try {
-    const { data, error } = await supabase.rpc("my_pending_invitations");
-    if (error) throw error;
-    const prompt = chooseRecoveryPrompt({
-      pendingInvitations: (Array.isArray(data) ? data : [])
-        .filter((inv) => !dismissedInvitationIds.has(inv.id)),
-      userId: state.user.id,
-    });
-    state.pendingInvitation =
-      prompt?.kind === "invitation" ? prompt.invitation : null;
-  } catch (e) {
-    // Before supabase/invitation-recovery.sql has been run this RPC
-    // does not exist — that must never break login for everyone.
-    console.warn("Pending-invitation check skipped:", e);
-    state.pendingInvitation = null;
-  }
-  renderInviteBanner();
-}
-
-let adoptPromptShown = false;
-let adoptCandidate = null; // { mode: "adopt"|"connect", tree, persona }
-let adoptCheckKey = null;
-async function maybeShowAdoptOrConnect() {
-  if (!isLive || !supabase || !state.user || adoptPromptShown) return;
-  if ($("chooseUsernameDialog")?.open) return; // username step first
-  if (state.pendingInvitation) return; // invitation banner first
-  if (state.inviteToken && state.invitePreview?.status === "pending") return;
-  if (!state.trees.length) return;
-  const checkKey = [state.user.id,
-    ...state.trees.map((tree) => `${tree.id}:${tree.owner_id}`),
-    state.connections.filter((c) => c.status === "active" &&
-      c.relationship_type === "same_person").length,
-    mePerson()?.id || "",
-  ].join("|");
-  if (checkKey === adoptCheckKey) return;
-  adoptCheckKey = checkKey;
-  // Personas linked to me across every tree I can view — the shared
-  // tree may not be the one currently open (e.g. my own empty tree
-  // is), which is exactly the case this prompt exists for.
-  let linked = [];
-  try {
-    const { data, error } = await supabase.from("persons")
-      .select("*")
-      .eq("linked_user_id", state.user.id)
-      .in("tree_id", state.trees.map((tree) => tree.id));
-    if (error) throw error;
-    linked = data || [];
-  } catch (e) {
-    console.warn("Adopt/connect check skipped:", e);
-    return;
-  }
-  const prompt = chooseRecoveryPrompt({
-    linkedPersonas: linked, trees: state.trees,
-    connections: state.connections, userId: state.user.id,
-  });
-  if (!prompt || prompt.kind === "invitation") return;
-  const dialog = $("adoptDialog");
-  if (!dialog || dialog.open) return;
-  adoptPromptShown = true;
-  adoptCandidate = { mode: prompt.kind, tree: prompt.tree,
-                     persona: prompt.persona };
-  $("adoptMessage").textContent = "";
-  fillAdoptDialog();
-  dialog.showModal();
-}
-
-// The adopt dialog doubles as the connect dialog; only the wording
-// (and the RPC behind the yes button) differs.
-function fillAdoptDialog() {
-  if (!adoptCandidate) return;
-  const { mode, tree, persona } = adoptCandidate;
-  const inviter = state.profilesById[tree.owner_id];
-  const inviterName = inviter?.display_name ||
-    (inviter?.username ? `@${inviter.username}` : "");
-  $("adoptTitle").textContent =
-    t(mode === "connect" ? "connect.title" : "adopt.title");
-  $("adoptIntro").textContent = t(
-    mode === "connect" ? "connect.intro" : "adopt.intro",
-    { inviter: inviterName, name: fullName(persona), tree: tree.name });
-  $("adoptYes").textContent =
-    t(mode === "connect" ? "connect.yes" : "adopt.yes");
-}
-
-async function adoptInvitedTree() {
-  if (!adoptCandidate) return;
-  if (adoptCandidate.mode === "connect") return connectMyTree();
-  const { tree, persona } = adoptCandidate;
-  $("adoptYes").disabled = true;
-  try {
-    const { data, error } = await supabase.rpc("adopt_invited_tree", {
-      p_tree_id: tree.id, p_person_id: persona.id,
-      p_tree_name: t("adopt.treeName",
-        { surname: persona.last_name || persona.first_name }),
-    });
-    if (error) {
-      if (isMissingRpcError(error, "adopt_invited_tree")) {
-        throw new Error(t("adopt.notSetUp"));
-      }
-      throw error;
-    }
-    $("adoptDialog").close();
-    adoptCandidate = null;
-    await refresh();
-    await openOwnTreeCentred();
-    treeToast(t("adopt.done"));
-  } catch (err) {
-    $("adoptMessage").textContent = err.message;
-  } finally {
-    $("adoptYes").disabled = false;
-  }
-}
-
-// Connect my existing tree to the shared tree at my persona, then
-// land in my tree with the family merged in around me.
-async function connectMyTree() {
-  const { tree, persona } = adoptCandidate;
-  $("adoptYes").disabled = true;
-  try {
-    const { data, error } = await supabase.rpc("connect_my_tree", {
-      p_tree_id: tree.id, p_person_id: persona.id,
-    });
-    if (error) {
-      if (isMissingRpcError(error, "connect_my_tree")) {
-        throw new Error(t("connect.notSetUp"));
-      }
-      throw error;
-    }
-    $("adoptDialog").close();
-    adoptCandidate = null;
-    await refresh();
-    await openOwnTreeCentred();
-    treeToast(t(data?.already_connected
-      ? "connect.already" : "connect.done"));
-  } catch (err) {
-    $("adoptMessage").textContent = err.message;
-  } finally {
-    $("adoptYes").disabled = false;
-  }
-}
-
-// Open my own tree me-centred with a fresh expansion and camera.
-// The reset matters after adopt/connect: the tree id and focus may
-// be unchanged, so the stale expansion/camera from the unmerged
-// view would otherwise keep the newly merged family hidden or
-// off-screen.
-async function openOwnTreeCentred() {
-  const own = ownTree();
-  if (!own) return;
-  state.currentTree = own;
-  await loadTreeData();
-  resetExpansion();
-  renderAll();
-  await renderTree();
-  tree3d?.resetView();
 }
 
 // ---------------------------------------------------------------------------
@@ -759,10 +449,9 @@ function renderSession() {
        <button id="logoutBtn" type="button">${esc(t("auth.logout"))}</button>`
     : "";
   $("logoutBtn")?.addEventListener("click", logout);
-  $("authView").hidden = Boolean(state.user);
-  $("appView").hidden = !state.user;
+  $("authView").hidden = Boolean(state.user) && !state.mustSetPassword;
+  $("appView").hidden = !state.user || state.mustSetPassword;
   $("demoBanner").hidden = isLive;
-  markBooted();
 }
 
 function renderTrees() {
@@ -943,19 +632,13 @@ function currentRootId(graph) {
   return pickRoot(state.persons, graph,
                   state.currentTree?.root_person_id || null);
 }
-// Space view focus: the node whose badge was last pressed (so closing
-// a branch that contains me re-anchors the view on that node instead
-// of keeping me visible as the focus), else me, else the tree root.
+// Space view focus: me when linked, else the tree root.
 function focusPersonId(graph = currentGraph()) {
-  if (state.focusOverrideId && graph.byId.has(state.focusOverrideId)) {
-    return state.focusOverrideId;
-  }
   return mePerson()?.id || currentRootId(graph);
 }
 // Start from me (parents + siblings + spouse + children) or, until me is
 // linked, from the root (root + spouse + children). Never the whole tree.
 function resetExpansion() {
-  state.focusOverrideId = null;
   const me = mePerson();
   const focus = focusPersonId();
   const init = initialExpansion(focus, { includeParents: Boolean(me) });
@@ -1070,35 +753,21 @@ function materialiseExpansion() {
     .map((person) => person.id));
   state.expandAll = false;
 }
-// Closing works from either parent / any sibling: the helpers switch
-// off everyone whose expansion is keeping that branch visible. The
-// clicked node is selected by the badge/menu interaction first, so
-// after closing (even the branch containing where you started) you
-// stay anchored on the node whose button you pressed.
-function anchorOn(personId) {
-  state.focusOverrideId = personId;
-  state.selectedPersonId = personId;
-  // Keep the expansion as-is; only the layout focus moves.
-  state.expansionKey = `${state.currentTree?.id || ""}:${personId}`;
-}
 function toggleChildren(personId) {
   materialiseExpansion();
-  const next = toggleChildrenSet(personId, currentGraph(),
-                                 state.expanded, state.expandedParents);
-  state.expanded = next.expandedChildren;
-  state.expandedParents = next.expandedParents;
-  anchorOn(personId);
+  if (state.expanded.has(personId)) state.expanded.delete(personId);
+  else state.expanded.add(personId);
   refreshTree3D().then(() =>
     tree3d?.focusPerson(personId, { gentle: true }));
   updateDetailsToggleButtons(personId);
 }
 function toggleParents(personId) {
   materialiseExpansion();
-  const next = toggleParentsSet(personId, currentGraph(),
-                                state.expanded, state.expandedParents);
-  state.expanded = next.expandedChildren;
-  state.expandedParents = next.expandedParents;
-  anchorOn(personId);
+  if (state.expandedParents.has(personId)) {
+    state.expandedParents.delete(personId);
+  } else {
+    state.expandedParents.add(personId);
+  }
   refreshTree3D().then(() =>
     tree3d?.focusPerson(personId, { gentle: true }));
   updateDetailsToggleButtons(personId);
@@ -1209,15 +878,9 @@ function detailsToggleLabels(personId) {
   const graph = currentGraph();
   const kids = graph.childrenOf.get(personId) || [];
   const parents = graph.parentsOf.get(personId) || [];
-  const kidsShown = state.expandAll || state.expanded.has(personId) ||
-    (graph.spousesOf.get(personId) || [])
-      .some((id) => state.expanded.has(id)) ||
-    kids.some((id) => state.expandedParents.has(id));
+  const kidsShown = state.expandAll || state.expanded.has(personId);
   const parentsShown = state.expandAll ||
-    state.expandedParents.has(personId) ||
-    parents.some((parent) => state.expanded.has(parent) ||
-      (graph.childrenOf.get(parent) || [])
-        .some((id) => state.expandedParents.has(id)));
+    state.expandedParents.has(personId);
   return {
     children: !kids.length ? t("details.noChildren")
       : t(kidsShown ? "details.hideChildren" : "details.showChildren",
@@ -1283,59 +946,26 @@ function openPersonDetails(personId) {
         </div>`;
       }).join("") : `<p class="muted small">${esc(t("details.noneInTree"))}</p>`}
       ${editable ? `
-        <div class="rel-picker">
-          <input id="relSearch-${kind}" data-rel-picker="${kind}"
-                 placeholder="${esc(t("details.searchOrAdd"))}"
-                 autocomplete="off" role="combobox" aria-expanded="false"
-                 aria-controls="relMenu-${kind}" />
-          <div id="relMenu-${kind}" class="rel-menu" role="listbox" hidden></div>
+        <div class="rel-add">
+          <input id="relSearch-${kind}" list="relList-${kind}"
+                 placeholder="${esc(t("details.searchExisting"))}" autocomplete="off" />
+          <datalist id="relList-${kind}">${state.persons
+            .filter((p) => p.id !== personId)
+            .map((p) => `<option value="${esc(personOptionLabel(p))}"></option>`)
+            .join("")}</datalist>
+          <button type="button" class="small" data-rel-add="${kind}">${esc(t("details.add"))}</button>
+        </div>
+        <div class="rel-new">
+          <input id="relNewFirst-${kind}" placeholder="${esc(t("details.newFirstName"))}" />
+          <input id="relNewLast-${kind}" placeholder="${esc(t("details.lastName"))}" />
+          <button type="button" class="small" data-rel-create="${kind}">
+            ${esc(t("details.createLink"))}</button>
         </div>` : ""}
     </div>`;
 
-  // The connection definition, anchored on this person: which persona
-  // in which tree they are joined to, and that the families merge here.
-  const personConnections = connectionsForPerson(
-    state.connections, person._mergedPersonIds || [personId]);
-  const sourceTree = state.trees.find((t) => t.id === person.tree_id);
-  const linkedProfile = person.linked_user_id &&
-      person.linked_user_id !== state.user?.id
-    ? state.profilesById[person.linked_user_id] : null;
-  const connectionSection = `
-    ${linkedProfile ? `<p class="conflict-note">${esc(t(
-      "conn.connectedUser", { username: linkedProfile.username }))}</p>` : ""}
-    ${person.tree_id !== state.currentTree?.id && sourceTree
-      ? `<p class="conflict-note">${esc(t("conn.fromTree",
-          { tree: sourceTree.name }))}</p>` : ""}
-    ${personConnections.map((c) => {
-      const otherTreeId = c.tree_a_id === person.tree_id
-        ? c.tree_b_id : c.tree_a_id;
-      const otherTree = state.trees.find((t) => t.id === otherTreeId);
-      return `<div class="invite-block">
-        <h4>${esc(t("conn.definitionTitle"))}</h4>
-        <p class="small">${esc(t(
-          c.relationship_type === "same_person"
-            ? "conn.definitionSame" : "conn.definitionOther", {
-            personA: c.person_a_name, treeA: c.tree_a_name,
-            personB: c.person_b_name, treeB: c.tree_b_name,
-            relationship: relLabel(c.relationship_type) }))}</p>
-        ${c.relationship_detail
-          ? `<p class="small muted">${esc(c.relationship_detail)}</p>` : ""}
-        ${otherTree ? `<button type="button" class="small"
-            data-open-tree="${otherTree.id}">${esc(t("conn.openTree",
-            { tree: otherTree.name }))}</button>` : ""}
-      </div>`;
-    }).join("")}`;
-  const pendingInvite = state.invitations.find((i) =>
-    i.person_id === personId && i.tree_id === state.currentTree?.id &&
-    effectiveInviteStatus(i) === "pending");
-  const inviteSection = !isOwnCurrentTree() ||
-      person.tree_id !== state.currentTree?.id ? "" : `
+  const inviteSection = !isOwnCurrentTree() ? "" : `
     <div class="invite-block">
       <h4>${esc(t("invite.title", { name: fullName(person) }))}</h4>
-      ${pendingInvite && !person.linked_user_id
-        ? `<p class="conflict-note">${esc(t("invite.pendingExists",
-            { name: fullName(person), email: pendingInvite.email }))}</p>`
-        : ""}
       ${!isLive
         ? `<p class="muted small">${esc(t("invite.demoNote"))}</p>`
         : person.linked_user_id
@@ -1445,7 +1075,6 @@ function openPersonDetails(personId) {
         <button type="button" id="detailsEditCancel">${esc(t("details.cancel"))}</button>
       </div>
     </form>` : ""}
-    ${connectionSection}
     ${inviteSection}
     ${relSection(t("details.parents"), "parent", graph.parentsOf.get(personId) || [])}
     ${relSection(t("details.spousePartner"), "spouse", graph.spousesOf.get(personId) || [])}
@@ -1455,7 +1084,7 @@ function openPersonDetails(personId) {
   $("detailsToggleChildren").addEventListener("click", () =>
     applyInteraction({ type: "key-children" }));
   $("detailsToggleParents").addEventListener("click", () =>
-    applyInteraction({ type: "key-parents",
+    applyInteraction({ type: "parents",
                        personId: state.selectedPersonId }));
   document.querySelectorAll("[data-fly]").forEach((b) =>
     b.addEventListener("click", () => flyToPerson(b.dataset.fly)));
@@ -1467,10 +1096,7 @@ function openPersonDetails(personId) {
   if (!editable) return;
 
   const guard = (fn) => async (e) => {
-    try { await fn(e); } catch (err) {
-      appSay(err.message, true);
-      treeToast(err.message); // appMessage sits behind this panel
-    }
+    try { await fn(e); } catch (err) { appSay(err.message, true); }
   };
 
   $("inviteForm")?.addEventListener("submit", guard(async (e) => {
@@ -1588,24 +1214,11 @@ function openPersonDetails(personId) {
   const afterLink = async (kind, result) => {
     if (result === "applied") {
       appSay(t("details.linkAdded"));
-      treeToast(t("details.linkAdded"));
       if (kind === "child") state.expanded.add(personId);
       if (kind === "parent") state.expandedParents.add(personId);
     }
     await refreshAndReopen(personId);
   };
-
-  document.querySelectorAll("[data-open-tree]").forEach((b) =>
-    b.addEventListener("click", async () => {
-      const tree = state.trees.find((t) => t.id === b.dataset.openTree);
-      if (!tree) return;
-      state.currentTree = tree;
-      await loadTreeData();
-      renderAll();
-      const merged = state.persons.find((p) =>
-        (p._mergedPersonIds || [p.id]).includes(personId));
-      if (merged) openPersonDetails(merged.id);
-    }));
 
   document.querySelectorAll("[data-unlink]").forEach((b) =>
     b.addEventListener("click", guard(async () => {
@@ -1620,130 +1233,34 @@ function openPersonDetails(personId) {
       await refreshAndReopen(personId);
     })));
 
-  // Unified relation picker: one search box per section. The first
-  // entry is always "add new" (name pre-filled from what was typed,
-  // last word as surname); existing matches follow, click to link.
-  // Not guard()-wrapped: guard forwards only the event argument,
-  // which would drop `related` and fail the link silently.
-  const linkExisting = async (kind, related) => {
-    try {
+  document.querySelectorAll("[data-rel-add]").forEach((b) =>
+    b.addEventListener("click", guard(async () => {
+      const kind = b.dataset.relAdd;
+      const related = findPersonByLabel($(`relSearch-${kind}`).value);
+      if (!related) {
+        return appSay(t("details.pickFromSearch"), true);
+      }
       checkLink(kind, related);
       const result = await submitRelationshipChange(
         `add_${kind}`, person, related);
       await afterLink(kind, result);
-    } catch (err) {
-      appSay(err.message, true);
-      treeToast(err.message);
-    }
-  };
+    })));
 
-  const openNewPerson = (kind, typed) => {
-    const { firstName, lastName } = splitFullName(typed);
-    $("npFirst").value = firstName;
-    $("npLast").value = lastName;
-    $("npGender").value = "";
-    $("npBirth").value = "";
-    $("npLiving").checked = true;
-    $("newPersonSummary").textContent = t(
-      kind === "child" ? "newPerson.asChild"
-        : kind === "parent" ? "newPerson.asParent" : "newPerson.asSpouse",
-      { name: fullName(person) });
-    newPersonExcludeId = personId;
-    $("newPersonMessage").textContent = "";
-    updateNewPersonDuplicate();
-    newPersonSubmit = async (details) => {
-      const related = await createPersonInline(
-        details.firstName, details.lastName, details);
+  document.querySelectorAll("[data-rel-create]").forEach((b) =>
+    b.addEventListener("click", guard(async () => {
+      const kind = b.dataset.relCreate;
+      const first = $(`relNewFirst-${kind}`).value.trim();
+      const last = $(`relNewLast-${kind}`).value.trim();
+      if (!first) return appSay(t("details.giveFirstName"), true);
+      const related = await createPersonInline(first, last);
       const result = await submitRelationshipChange(
         `add_${kind}`, person, related);
       if (result === "requested") {
         appSay(t("details.createdLinkWaits",
           { name: fullName(related) }));
-        treeToast(t("details.createdLinkWaits",
-          { name: fullName(related) }));
       }
       await afterLink(kind, result);
-    };
-    $("newPersonDialog").showModal();
-    $("npFirst").focus();
-    $("npFirst").select();
-  };
-
-  document.querySelectorAll("[data-rel-picker]").forEach((input) => {
-    const kind = input.dataset.relPicker;
-    const menu = $(`relMenu-${kind}`);
-    let items = [];      // [{type:"new"} | {type:"person", person}]
-    let active = 0;
-    let userMoved = false;
-
-    const close = () => {
-      menu.hidden = true;
-      input.setAttribute("aria-expanded", "false");
-    };
-    const choose = (item) => {
-      if (!item) return;
-      close();
-      if (item.type === "new") openNewPerson(kind, input.value);
-      else linkExisting(kind, item.person);
-    };
-    const render = () => {
-      const typed = input.value.trim();
-      const matches = searchPersons(state.persons, typed,
-                                    { excludeId: personId });
-      items = [{ type: "new" },
-               ...matches.map((p) => ({ type: "person", person: p }))];
-      if (!userMoved) {
-        // Enter should link an exact existing match, not duplicate it;
-        // otherwise the pinned "add new" entry is the default.
-        const exact = matches.findIndex(
-          (p) => foldName(fullName(p)) === foldName(typed));
-        active = exact >= 0 ? exact + 1 : 0;
-      }
-      active = Math.min(active, items.length - 1);
-      menu.innerHTML = items.map((item, i) => item.type === "new"
-        ? `<button type="button" role="option" data-rel-item="${i}"
-             class="rel-item rel-item-new${i === active ? " active" : ""}">
-             <span class="rel-plus" aria-hidden="true">＋</span>
-             <span>${esc(typed
-               ? t("details.addNewNamed", { name: typed })
-               : t("details.addNewPerson"))}</span></button>`
-        : `<button type="button" role="option" data-rel-item="${i}"
-             class="rel-item${i === active ? " active" : ""}">
-             ${avatarHtml(item.person, "avatar avatar-small")}
-             <span>${esc(personOptionLabel(item.person))}</span></button>`
-      ).join("") + (typed && !matches.length
-        ? `<p class="rel-nomatch">${esc(t("details.noMatchNew"))}</p>` : "");
-      menu.hidden = false;
-      input.setAttribute("aria-expanded", "true");
-      menu.querySelectorAll("[data-rel-item]").forEach((b) =>
-        // mousedown, not click: fires before the input's blur closes us
-        b.addEventListener("mousedown", (e) => {
-          e.preventDefault();
-          choose(items[Number(b.dataset.relItem)]);
-        }));
-    };
-
-    input.addEventListener("focus", () => { userMoved = false; render(); });
-    input.addEventListener("input", () => { userMoved = false; render(); });
-    input.addEventListener("blur", close);
-    input.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        e.preventDefault();
-        if (menu.hidden) { render(); return; }
-        userMoved = true;
-        active = (active + (e.key === "ArrowDown" ? 1 : -1) +
-                  items.length) % items.length;
-        render();
-      } else if (e.key === "Enter") {
-        e.preventDefault();
-        if (menu.hidden) render();
-        else choose(items[active]);
-      } else if (e.key === "Escape" && !menu.hidden) {
-        e.stopPropagation(); // don't also deselect / close details
-        close();
-      }
-    });
-  });
+    })));
 }
 
 
@@ -1794,16 +1311,11 @@ function approverFor(person) {
   if (!isLive || !person) return null; // demo: edits apply locally
   const treeOwners = Object.fromEntries(
     state.trees.map((t) => [t.id, t.owner_id]));
-  const detected = detectApprover({
+  return detectApprover({
     person, currentUserId: state.user.id,
     connections: state.connections,
     connectionRequests: state.requests, treeOwners,
   });
-  if (detected) return detected;
-  // A person merged in from a connected tree belongs to that tree's
-  // owner: edits go to them for approval, never direct writes.
-  const owner = treeOwners[person.tree_id];
-  return owner && owner !== state.user.id ? owner : null;
 }
 const usernameFor = (userId) =>
   state.profilesById[userId]?.username || null;
@@ -1819,7 +1331,7 @@ async function createChangeRequest({ anchor, changeType, payload, related }) {
     requesterUsername: state.profile?.username || "",
   });
   const { error } = await supabase.rpc("create_change_request", {
-    p_tree_id: anchor.tree_id, p_person_id: anchor.id,
+    p_tree_id: state.currentTree.id, p_person_id: anchor.id,
     p_change_type: changeType, p_payload: payload,
   });
   if (error) {
@@ -1868,7 +1380,7 @@ async function directUpdatePerson(person, fields) {
     return;
   }
   const { error } = await supabase.from("persons").update(fields)
-    .eq("id", person.id).eq("tree_id", person.tree_id);
+    .eq("id", person.id).eq("tree_id", state.currentTree.id);
   if (error) throw error;
 }
 
@@ -1886,7 +1398,7 @@ async function directDeletePerson(person) {
     return;
   }
   const { error } = await supabase.from("persons").delete()
-    .eq("id", person.id).eq("tree_id", person.tree_id);
+    .eq("id", person.id).eq("tree_id", state.currentTree.id);
   if (error) throw error;
   if (person.photo_path) {
     await supabase.storage.from("person-photos")
@@ -1970,21 +1482,18 @@ async function submitRelationshipChange(changeType, subject, related) {
   });
   appSay(t("change.involvesSent",
     { approver: approverLabel(plan.approverId) }));
-  treeToast(t("change.involvesSent",
-    { approver: approverLabel(plan.approverId) }));
   return "requested";
 }
 
-async function createPersonInline(firstName, lastName, extra = {}) {
+async function createPersonInline(firstName, lastName) {
   const treeId = state.currentTree.id;
   if (!isLive) {
     const person = { id: crypto.randomUUID(), tree_id: treeId,
       first_name: firstName, last_name: lastName, maiden_name: "",
-      birth_date: extra.birthDate || null, birth_place: "",
-      death_date: null, death_place: "",
-      is_living: extra.isLiving !== false, phone: "", email: "",
-      generation: null, gender: extra.gender || null, notes: "",
-      photo_path: null, photo_data: null, linked_user_id: null };
+      birth_date: null, birth_place: "", death_date: null, death_place: "",
+      is_living: true, phone: "", email: "", generation: null,
+      gender: null, notes: "", photo_path: null, photo_data: null,
+      linked_user_id: null };
     demo.persons.push(person);
     demoSave(demo);
     return person;
@@ -1992,9 +1501,6 @@ async function createPersonInline(firstName, lastName, extra = {}) {
   const { data, error } = await supabase.from("persons").insert({
     tree_id: treeId, created_by: state.user.id,
     first_name: firstName, last_name: lastName,
-    gender: extra.gender || null,
-    birth_date: extra.birthDate || null,
-    is_living: extra.isLiving !== false,
   }).select("*").single();
   if (error) throw error;
   return data;
@@ -2086,18 +1592,6 @@ async function sendInvitation(person, rawEmail) {
       `<p class="message error">${esc(t("invite.invalidEmail"))}</p>`;
     return;
   }
-  // One live invitation per person: sending to a different email
-  // cancels the pending link, so two accounts can't both join as
-  // this person. Make the inviter confirm that replacement.
-  const pending = state.invitations.find((i) =>
-    i.person_id === person.id && i.tree_id === state.currentTree?.id &&
-    effectiveInviteStatus(i) === "pending");
-  if (pending && pending.email.toLowerCase() !== email &&
-      !confirm(t("invite.confirmReplace", {
-        name: fullName(person), oldEmail: pending.email,
-        newEmail: email }))) {
-    return;
-  }
   const btn = $("inviteSendBtn");
   btn.disabled = true;
   btn.textContent = t("invite.sending");
@@ -2120,16 +1614,7 @@ async function sendInvitation(person, rawEmail) {
       if (res.status !== 404) {
         const body = await res.json().catch(() => null);
         if (!res.ok) throw new Error(body?.error || t("invite.invalidEmail"));
-        // A 200 alone proves nothing: a function left as Supabase's
-        // default template answers {"message":"Hello undefined!"}
-        // and creates no invitation. Only a response carrying an
-        // accept link or a sent-email confirmation counts; anything
-        // else falls through to the RPC below, which creates the
-        // invitation directly and gives us a copyable link.
-        if (hasUsableInviteOutcome(body, email,
-            window.location.origin + window.location.pathname)) {
-          outcome = body;
-        }
+        outcome = body;
       }
     } catch (e) {
       // A validation/owner error from the function is final; only a
@@ -2148,8 +1633,7 @@ async function sendInvitation(person, rawEmail) {
           window.location.origin + window.location.pathname, data.token),
       };
     }
-    renderInviteResult(person, normalizeInviteOutcome(outcome, email,
-      window.location.origin + window.location.pathname), email);
+    renderInviteResult(person, outcome);
     // Refresh the Connections list without reopening Details (the
     // accept link above is shown only once).
     await loadRequestsAndConnections();
@@ -2160,27 +1644,14 @@ async function sendInvitation(person, rawEmail) {
   }
 }
 
-function renderInviteResult(person, rawOutcome, fallbackEmail = "") {
+function renderInviteResult(person, outcome) {
   const box = $("inviteResult");
   if (!box) return;
-  // Never render undefineds from a drifted Edge Function response:
-  // unwrap { data }, accept camelCase aliases, and fall back to the
-  // email the user entered (see normalizeInviteOutcome).
-  const outcome = normalizeInviteOutcome(rawOutcome, fallbackEmail,
-    window.location.origin + window.location.pathname);
   if (outcome.email_sent) {
     box.innerHTML = `<p>${esc(t(
       outcome.email_method === "supabase_invite"
         ? "invite.emailSentSupabase" : "invite.emailSent",
       { email: outcome.email }))}</p>`;
-    return;
-  }
-  if (!outcome.accept_url) {
-    // Invitation exists but its one-time link never reached us; the
-    // token can't be recovered (only its hash is stored), so the
-    // only fix is revoke + resend. No empty input / copy buttons.
-    box.innerHTML = `<p class="message error">${esc(t(
-      "invite.linkMissing", { email: outcome.email }))}</p>`;
     return;
   }
   const mailto = mailtoLink(outcome.email,
@@ -2198,10 +1669,6 @@ function renderInviteResult(person, rawOutcome, fallbackEmail = "") {
     </div>
     <p class="message" id="inviteCopyMessage" role="status"></p>`;
   $("inviteCopyBtn").addEventListener("click", async () => {
-    if (!outcome.accept_url) {
-      say("inviteCopyMessage", t("invite.copyFailed"), true);
-      return;
-    }
     try {
       await navigator.clipboard.writeText(outcome.accept_url);
       say("inviteCopyMessage", t("invite.copied"));
@@ -2299,12 +1766,7 @@ async function answerChangeRequest(requestId, action) {
 
 
 function renderPeople() {
-  // New-person parent/spouse choices must be personas in this tree
-  // (links are tree-scoped); merged connected people are listed
-  // below with their source tree, but can't be link targets here.
-  const ownPersons = state.persons.filter(
-    (p) => p.tree_id === state.currentTree?.id);
-  const options = ownPersons.map(
+  const options = state.persons.map(
     (p) => `<option value="${p.id}">${esc(fullName(p))}</option>`).join("");
   $("pParent").innerHTML = `<option value="">${esc(t("people.noneOption"))}</option>` + options;
   $("pSpouse").innerHTML = `<option value="">${esc(t("people.noneOption"))}</option>` + options;
@@ -2313,7 +1775,7 @@ function renderPeople() {
   $("peopleList").innerHTML = state.persons.length
     ? state.persons.map((p) => `<li class="person-row" data-person="${p.id}"
         title="${esc(t("people.openDetails"))}">${avatarHtml(p)}
-        <span><strong>${esc(fullName(p))}</strong>${p.linked_user_id === state.user?.id ? ` <span class="you-badge">${esc(t("me.youBadge"))}</span>` : ""}${p.tree_id !== state.currentTree?.id ? ` <span class="you-badge">🔗 ${esc(state.trees.find((tr) => tr.id === p.tree_id)?.name || "")}</span>` : ""}${p.linked_user_id && p.linked_user_id !== state.user?.id && state.profilesById[p.linked_user_id] ? ` <span class="you-badge">👤 @${esc(state.profilesById[p.linked_user_id].username)}</span>` : ""}
+        <span><strong>${esc(fullName(p))}</strong>${p.linked_user_id === state.user?.id ? ` <span class="you-badge">${esc(t("me.youBadge"))}</span>` : ""}
         <small>${esc([formatDate(p.birth_date), p.birth_place].filter(Boolean).join(" · ") || "—")}</small></span></li>`).join("")
     : `<li class="muted">${esc(t("people.nobodyYet"))}</li>`;
   document.querySelectorAll("[data-person]").forEach((li) =>
@@ -2593,7 +2055,7 @@ async function acceptRequest() {
   const personId = $("acceptPersona").value;
   const relationship = $("acceptRelationship").value;
   const detail = $("acceptDetail").value.trim();
-  const grantView = true; // connection = mutual view + merged family
+  const grantView = $("acceptGrantView").checked;
   if (!personId) throw new Error(t("conn.addPersonFirstAccept"));
 
   if (!isLive) {
@@ -2993,33 +2455,12 @@ function captureInviteToken() {
   catch { state.inviteToken = null; }
 }
 
-function clearInvite({ recover = true } = {}) {
+function clearInvite() {
   state.inviteToken = null;
   state.invitePreview = null;
   state.inviteMessage = "";
   try { sessionStorage.removeItem(INVITE_TOKEN_KEY); } catch {}
   renderInviteBanner();
-  // With the link banner gone, a pending invitation for my email
-  // (or the adopt/connect prompt) may still be waiting.
-  if (recover && state.user) {
-    checkPendingInvitations().then(() => {
-      maybeShowChooseUsername();
-      maybeShowAdoptOrConnect();
-    });
-  }
-}
-
-// Dismiss the recovery banner for this session only — the invitation
-// stays pending and is offered again next login.
-function dismissPendingInvitation() {
-  if (state.pendingInvitation) {
-    dismissedInvitationIds.add(state.pendingInvitation.id);
-  }
-  state.pendingInvitation = null;
-  state.inviteMessage = "";
-  renderInviteBanner();
-  maybeShowChooseUsername();
-  maybeShowAdoptOrConnect();
 }
 
 async function loadInvitePreview() {
@@ -3032,82 +2473,42 @@ async function loadInvitePreview() {
   }
   state.invitePreview = data;
   // Dead links shouldn't follow the user around; keep the preview so
-  // the banner can explain, but drop the stored token. Live states
-  // (incl. inviter/mismatch — the token is still needed after logout
-  // or to copy the link again) keep it.
-  if (["invalid", "expired", "already"].includes(
-        invitePreviewState(data, inviteViewOptions()))) {
+  // the banner can explain, but drop the stored token.
+  if (invitePreviewState(data, { loggedIn: Boolean(state.user) }) !==
+        "accept" &&
+      invitePreviewState(data, { loggedIn: Boolean(state.user) }) !==
+        "login") {
     try { sessionStorage.removeItem(INVITE_TOKEN_KEY); } catch {}
   }
   renderInviteBanner();
 }
 
-// Banner-state inputs for the current session. is_inviter falls back
-// to a username comparison so the inviter trap is fixed even before
-// the updated preview RPC is deployed.
-function recoveryPreview() {
-  const inv = state.pendingInvitation;
-  if (!inv) return null;
-  return {
-    found: true, status: "pending",
-    person_name: inv.person_name, tree_name: inv.tree_name,
-    inviter_name: inv.inviter_name,
-    inviter_username: inv.inviter_username,
-    expires_at: inv.expires_at,
-    is_inviter: false, email_matches: true,
-  };
-}
-
-function inviteViewOptions(preview = state.invitePreview) {
-  const username = state.profile?.username;
-  return {
-    loggedIn: Boolean(state.user),
-    settingPassword: !$("resetForm")?.hidden,
-    isInviter: preview?.is_inviter ??
-      (Boolean(username) && username === preview?.inviter_username),
-  };
-}
-
 function renderInviteBanner() {
   const banner = $("inviteBanner");
   if (!banner) return;
-  const preview = state.invitePreview || recoveryPreview();
+  const preview = state.invitePreview;
   if (!preview && !state.inviteMessage) { banner.hidden = true; return; }
-  const view = invitePreviewState(preview, inviteViewOptions(preview));
+  // Mid set-password (Supabase invite email): explain, don't offer
+  // accept until the password step is done and we're in the app.
+  const settingPassword = !$("resetForm")?.hidden;
+  const view = invitePreviewState(preview,
+    { loggedIn: Boolean(state.user) && !settingPassword });
   const inviter = preview?.inviter_name || preview?.inviter_username || "";
-  const bannerText = `<p>${esc(t("invite.bannerText", {
-      inviter, username: preview?.inviter_username || "",
-      person: preview?.person_name || "", tree: preview?.tree_name || "",
-    }))}</p>`;
   let body = "";
   if (view === "invalid") body = `<p>${esc(t("invite.invalid"))}</p>`;
   else if (view === "expired") body = `<p>${esc(t("invite.expired"))}</p>`;
   else if (view === "already") {
     body = `<p>${esc(t("invite.alreadyAnswered"))}</p>`;
-  } else if (view === "inviter") {
-    // The inviter opened their own link: never offer Accept (it can
-    // only fail); let them copy the link again to re-share it.
-    body = `<p>${esc(t("invite.bannerInviter",
-      { person: preview.person_name || "" }))}</p>`;
-  } else if (view === "mismatch") {
-    body = bannerText + `<p>${esc(t("invite.bannerMismatch", {
-      account: state.user?.email ||
-        (state.profile?.username ? `@${state.profile.username}` : ""),
-    }))}</p>`;
-  } else if (view === "setPassword") {
-    // Mid set-password (Supabase invite email): explain, don't offer
-    // accept until the password step is done and we're in the app.
-    body = bannerText + `<p>${esc(t("invite.bannerSetPassword"))}</p>`;
   } else {
-    body = bannerText +
+    body = `<p>${esc(t("invite.bannerText", {
+        inviter, username: preview.inviter_username || "",
+        person: preview.person_name || "", tree: preview.tree_name || "",
+      }))}</p>` +
       (view === "login"
-        ? `<p>${esc(t("invite.bannerLogin"))}</p>`
-        : !state.inviteToken && state.pendingInvitation
-          ? `<p>${esc(t("invite.bannerRecovery"))}</p>` : "");
+        ? `<p>${esc(t("invite.bannerLogin"))}</p>` : "");
   }
   banner.innerHTML = `<div class="invite-card">
-      <h2>${esc(t(view === "inviter"
-        ? "invite.bannerTitleInviter" : "invite.bannerTitle"))}</h2>
+      <h2>${esc(t("invite.bannerTitle"))}</h2>
       ${body}
       ${state.inviteMessage
         ? `<p class="message error">${esc(state.inviteMessage)}</p>` : ""}
@@ -3117,110 +2518,41 @@ function renderInviteBanner() {
             ${esc(t("invite.accept"))}</button>
           <button class="danger" id="inviteDeclineBtn" type="button">
             ${esc(t("invite.decline"))}</button>` : ""}
-        ${view === "inviter" && state.inviteToken ? `
-          <button class="primary" id="inviteCopyAgainBtn" type="button">
-            ${esc(t("invite.copyLink"))}</button>` : ""}
-        ${view === "mismatch" || view === "setPassword" ? `
-          <button class="primary" id="inviteLogoutBtn" type="button">
-            ${esc(t("invite.logoutContinue"))}</button>` : ""}
         <button id="inviteDismissBtn" type="button">
           ${esc(t("invite.dismiss"))}</button>
       </div>
     </div>`;
   banner.hidden = false;
-  $("inviteAcceptBtn")?.addEventListener("click", () =>
-    state.inviteToken ? acceptInvitation() : acceptMyInvitation());
-  $("inviteDeclineBtn")?.addEventListener("click", () =>
-    state.inviteToken ? declineInvitation() : declineMyInvitation());
-  $("inviteDismissBtn")?.addEventListener("click", () =>
-    state.inviteToken || state.invitePreview
-      ? clearInvite() : dismissPendingInvitation());
-  $("inviteLogoutBtn")?.addEventListener("click", logoutAndContinueInvite);
-  $("inviteCopyAgainBtn")?.addEventListener("click", async (e) => {
-    const url = buildAcceptUrl(
-      window.location.origin + window.location.pathname,
-      state.inviteToken);
-    try {
-      await navigator.clipboard.writeText(url);
-      e.target.textContent = t("invite.copied");
-    } catch {
-      state.inviteMessage = t("invite.copyFailed");
-      renderInviteBanner();
-    }
-  });
-}
-
-// Wrong account (or stuck mid set-password): sign out but KEEP the
-// pending token, then show signup — the invitee is usually new.
-async function logoutAndContinueInvite() {
-  state.inviteMessage = "";
-  await logout();
-  $("resetForm").hidden = true;
-  $("authForm").hidden = false;
-  setAuthMode("signup");
-  await loadInvitePreview();
-}
-
-// Land in the shared tree, centred on the invited persona.
-async function landInSharedTree(data) {
-  const shared = state.trees.find((tree) => tree.id === data.tree_id);
-  if (!shared) return;
-  state.currentTree = shared;
-  await loadTreeData();
-  renderAll();
-  document.querySelector('[data-view="tree"]')?.click();
-  resetExpansion();
-  await flyToPerson(data.person_id);
+  $("inviteAcceptBtn")?.addEventListener("click", acceptInvitation);
+  $("inviteDeclineBtn")?.addEventListener("click", declineInvitation);
+  $("inviteDismissBtn")?.addEventListener("click", clearInvite);
 }
 
 async function acceptInvitation() {
+  if (state.mustSetPassword) { showResetForm(); return; }
   const btn = $("inviteAcceptBtn");
   if (btn) { btn.disabled = true; btn.textContent = t("invite.accepting"); }
   try {
     const { data, error } = await supabase.rpc("accept_invitation",
       { p_token: state.inviteToken });
     if (error) throw error;
-    clearInvite({ recover: false }); // refresh() runs the checks
-    recoveryCheckedFor = null; // another invitation may be pending
+    clearInvite();
     await refresh();
-    await landInSharedTree(data);
+    // Land them in the shared tree, centred on their persona.
+    const shared = state.trees.find((tree) => tree.id === data.tree_id);
+    if (shared) {
+      state.currentTree = shared;
+      await loadTreeData();
+      renderAll();
+      document.querySelector('[data-view="tree"]')?.click();
+      resetExpansion();
+      await flyToPerson(data.person_id);
+    }
     appSay(t(data.connection_created
       ? "invite.acceptedConnected" : "invite.accepted",
       { person: data.person_name }));
   } catch (e) {
-    const key = inviteErrorKey(e.message);
-    // Refresh the preview so the banner flips to the right state
-    // (e.g. mismatch) instead of offering Accept again.
-    await loadInvitePreview();
-    state.inviteMessage = key ? t(key) : e.message;
-    renderInviteBanner();
-  }
-}
-
-// Accept the pending invitation found by login email — same landing
-// as the emailed link, then refresh() offers adopt/connect.
-async function acceptMyInvitation() {
-  const invitation = state.pendingInvitation;
-  if (!invitation) return;
-  const btn = $("inviteAcceptBtn");
-  if (btn) { btn.disabled = true; btn.textContent = t("invite.accepting"); }
-  try {
-    const { data, error } = await supabase.rpc("accept_my_invitation",
-      { p_invitation_id: invitation.id });
-    if (error) throw error;
-    state.pendingInvitation = null;
-    state.inviteMessage = "";
-    recoveryCheckedFor = null; // another invitation may be pending
-    await refresh();
-    await landInSharedTree(data);
-    appSay(t(data.connection_created
-      ? "invite.acceptedConnected" : "invite.accepted",
-      { person: data.person_name }));
-  } catch (e) {
-    const key = inviteErrorKey(e.message);
-    state.inviteMessage = isMissingRpcError(e, "accept_my_invitation")
-      ? t("invite.recoveryNotSetUp")
-      : key ? t(key) : e.message;
+    state.inviteMessage = e.message;
     renderInviteBanner();
   }
 }
@@ -3233,34 +2565,7 @@ async function declineInvitation() {
     clearInvite();
     appSay(t("invite.declined"));
   } catch (e) {
-    const key = inviteErrorKey(e.message);
-    // Refresh the preview so the banner flips to the right state
-    // (e.g. mismatch) instead of offering Accept again.
-    await loadInvitePreview();
-    state.inviteMessage = key ? t(key) : e.message;
-    renderInviteBanner();
-  }
-}
-
-async function declineMyInvitation() {
-  const invitation = state.pendingInvitation;
-  if (!invitation) return;
-  try {
-    const { error } = await supabase.rpc("decline_my_invitation",
-      { p_invitation_id: invitation.id });
-    if (error) throw error;
-    state.pendingInvitation = null;
-    state.inviteMessage = "";
-    appSay(t("invite.declined"));
-    // Another invitation may be pending; then username/adopt prompts.
-    await checkPendingInvitations({ force: true });
-    maybeShowChooseUsername();
-    await maybeShowAdoptOrConnect();
-  } catch (e) {
-    const key = inviteErrorKey(e.message);
-    state.inviteMessage = isMissingRpcError(e, "decline_my_invitation")
-      ? t("invite.recoveryNotSetUp")
-      : key ? t(key) : e.message;
+    state.inviteMessage = e.message;
     renderInviteBanner();
   }
 }
@@ -3268,59 +2573,22 @@ async function declineMyInvitation() {
 // ---------------------------------------------------------------------------
 // Auth
 // ---------------------------------------------------------------------------
-function updateAuthSubmit() {
-  const busy = state.authSubmitting;
-  const submit = $("authSubmit");
-  submit.disabled = busy;
-  submit.textContent = busy
-    ? t(state.authMode === "signup"
-        ? "auth.creatingAccount" : "auth.loggingIn")
-    : t(state.authMode === "signup" ? "auth.signup" : "auth.login");
-  $("authForm").setAttribute("aria-busy", String(busy));
-  $("tabLogin").disabled = busy;
-  $("tabSignup").disabled = busy;
-  $("forgotPassword").disabled = busy;
-}
-
-function updateResetSubmit() {
-  const busy = state.resetSubmitting;
-  const submit = $("resetSubmit");
-  if (!submit) return;
-  submit.disabled = busy;
-  submit.textContent = t(busy ? "auth.savingPassword" : "auth.savePassword");
-  $("resetForm").setAttribute("aria-busy", String(busy));
-}
-
 function setAuthMode(mode) {
   state.authMode = mode;
   $("tabLogin").classList.toggle("active", mode === "login");
   $("tabSignup").classList.toggle("active", mode === "signup");
-  $("tabLogin").setAttribute("aria-selected", String(mode === "login"));
-  $("tabSignup").setAttribute("aria-selected", String(mode === "signup"));
   $("displayNameField").hidden = mode !== "signup";
   $("usernameField").hidden = mode !== "signup";
-  // Hidden signup fields must not compete for autofill: in login mode
-  // they are disabled with autocomplete off, so password managers fill
-  // the visible identifier + password pair only.
-  $("displayName").disabled = mode !== "signup";
-  $("username").disabled = mode !== "signup";
-  $("displayName").autocomplete = mode === "signup" ? "name" : "off";
-  $("username").autocomplete = mode === "signup" ? "username" : "off";
   $("confirmPasswordField").hidden = mode !== "signup";
   $("confirmPassword").required = mode === "signup";
-  $("confirmPassword").disabled = mode !== "signup";
-  $("confirmPassword").autocomplete =
-    mode === "signup" ? "new-password" : "off";
   if (mode !== "signup") $("confirmPassword").value = "";
-  updateAuthSubmit();
+  $("authSubmit").textContent = t(mode === "signup" ? "auth.signup" : "auth.login");
   $("forgotPassword").hidden = mode !== "login";
   // Login: one identifier field (email OR username). Signup: email.
   $("emailLabel").textContent =
     t(mode === "signup" ? "auth.email" : "auth.emailOrUsername");
   $("email").type = mode === "signup" ? "email" : "text";
-  $("email").name = mode === "signup" ? "email" : "identifier";
   $("email").autocomplete = mode === "signup" ? "email" : "username";
-  if (mode === "login") prefillIdentifier();
   $("email").placeholder = t(mode === "signup"
     ? "auth.emailPlaceholder" : "auth.identifierPlaceholder");
   $("password").autocomplete =
@@ -3328,10 +2596,7 @@ function setAuthMode(mode) {
 }
 
 async function loginWithUsername(username, password) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
   let res;
-  let body;
   try {
     res = await fetch(`${config.supabaseUrl}/functions/v1/login`, {
       method: "POST",
@@ -3341,25 +2606,14 @@ async function loginWithUsername(username, password) {
         Authorization: `Bearer ${config.supabaseAnonKey}`,
       },
       body: JSON.stringify({ identifier: username, password }),
-      signal: controller.signal,
     });
-    if (res.status !== 404) {
-      body = await res.json().catch((e) => {
-        if (e?.name === "AbortError") throw e;
-        return null;
-      });
-    }
-  } catch (e) {
-    if (e?.name === "AbortError") {
-      throw new Error(t("auth.usernameLoginTimedOut"));
-    }
+  } catch {
     throw new Error(t("auth.usernameLoginUnavailable"));
-  } finally {
-    clearTimeout(timer);
   }
   if (res.status === 404) {
     throw new Error(t("auth.usernameLoginUnavailable"));
   }
+  const body = await res.json().catch(() => null);
   if (!res.ok || !body?.access_token) {
     if (res.status === 401) throw new Error(t("auth.invalidCredentials"));
     throw new Error(t("auth.usernameLoginUnavailable"));
@@ -3372,58 +2626,17 @@ async function loginWithUsername(username, password) {
   return data.user;
 }
 
-function authValidationError(identifier, password) {
-  // The forms use novalidate: native bubbles can block submit before
-  // this handler runs (including for a stale, hidden username value),
-  // which looks like a dead Log in button. Validate explicitly here.
-  const signup = state.authMode === "signup";
-  if (!identifier) {
-    return { key: signup ? "auth.emailRequired" : "auth.identifierRequired",
-             field: "email" };
-  }
-  const id = classifyIdentifier(identifier);
-  if (signup && (id.kind !== "email" || !id.valid)) {
-    return { key: "auth.emailInvalid", field: "email" };
-  }
-  if (!signup && !id.valid) {
-    return { key: "auth.identifierInvalid", field: "email" };
-  }
-  if (signup) {
-    const username = $("username").value.trim();
-    if (username && !/^[A-Za-z0-9_]{3,30}$/.test(username)) {
-      return { key: "auth.usernameInvalid", field: "username" };
-    }
-  }
-  if (!password) return { key: "auth.passwordRequired", field: "password" };
-  // Minimum length is a signup rule only. Existing accounts may have
-  // shorter passwords, so login accepts any non-empty password.
-  if (signup && password.length < 8) {
-    return { key: "auth.passwordTooShort", field: "password" };
-  }
-  if (signup && $("confirmPassword").value !== password) {
-    return { key: "auth.passwordMismatch", field: "confirmPassword" };
-  }
-  return null;
-}
-
 async function handleAuth(event) {
   event.preventDefault();
-  if (state.authSubmitting) return;
   say("authMessage", "");
   const identifier = $("email").value.trim();
   const password = $("password").value;
-  const invalid = authValidationError(identifier, password);
-  if (invalid) {
-    say("authMessage", t(invalid.key), true);
-    $(invalid.field)?.focus();
+  if (state.authMode === "signup" &&
+      $("confirmPassword").value !== password) {
+    say("authMessage", t("auth.passwordMismatch"), true);
+    $("confirmPassword").focus();
     return;
   }
-  if (isLive && !supabase) {
-    say("authMessage", t("auth.connectionNotReady"), true);
-    return;
-  }
-  state.authSubmitting = true;
-  updateAuthSubmit();
   try {
     if (!isLive) {
       if (state.authMode === "signup" || !demo) {
@@ -3432,7 +2645,6 @@ async function handleAuth(event) {
         demoSave(demo);
       }
       state.user = demo.user;
-      rememberIdentifier(identifier);
       await refresh();
       return;
     }
@@ -3446,7 +2658,6 @@ async function handleAuth(event) {
       });
       if (error) throw error;
       if (!data.session) {
-        rememberIdentifier(identifier);
         say("authMessage", t("auth.createdConfirm"));
         setAuthMode("login");
         return;
@@ -3455,6 +2666,7 @@ async function handleAuth(event) {
     } else {
       const id = classifyIdentifier(identifier);
       if (id.kind === "username") {
+        if (!id.valid) throw new Error(t("auth.invalidCredentials"));
         state.user = await loginWithUsername(id.value, password);
       } else {
         const { data, error } = await supabase.auth.signInWithPassword(
@@ -3463,15 +2675,9 @@ async function handleAuth(event) {
         state.user = data.user;
       }
     }
-    rememberIdentifier(identifier);
     await refresh();
     await loadInvitePreview();
-  } catch (e) {
-    say("authMessage", e?.message || String(e), true);
-  } finally {
-    state.authSubmitting = false;
-    updateAuthSubmit();
-  }
+  } catch (e) { say("authMessage", e.message, true); }
 }
 
 async function handleForgotPassword() {
@@ -3482,9 +2688,6 @@ async function handleForgotPassword() {
   const email = id.value;
   if (!isLive) {
     return say("authMessage", t("auth.forgotDemo"), true);
-  }
-  if (!supabase) {
-    return say("authMessage", t("auth.connectionNotReady"), true);
   }
   try {
     // Supabase emails a one-time, expiring link back to this page. The
@@ -3499,52 +2702,28 @@ async function handleForgotPassword() {
 }
 
 function showResetForm() {
-  markBooted();
   $("authView").hidden = false;
   $("appView").hidden = true;
   $("authForm").hidden = true;
   $("resetForm").hidden = false;
-  updateResetSubmit();
-  renderInviteBanner();
 }
 
 async function handleResetPassword(event) {
   event.preventDefault();
-  if (state.resetSubmitting) return;
-  say("resetMessage", "");
-  const password = $("newPassword").value;
-  if (!password) {
-    say("resetMessage", t("auth.passwordRequired"), true);
-    $("newPassword")?.focus();
-    return;
-  }
-  if (password.length < 8) {
-    say("resetMessage", t("auth.passwordTooShort"), true);
-    $("newPassword")?.focus();
-    return;
-  }
-  if (!supabase) {
-    say("resetMessage", t("auth.connectionNotReady"), true);
-    return;
-  }
-  state.resetSubmitting = true;
-  updateResetSubmit();
   try {
-    const { data, error } = await supabase.auth.updateUser({ password });
+    const { data, error } = await supabase.auth.updateUser({
+      password: $("newPassword").value,
+    });
     if (error) throw error;
     state.user = data.user;
+    state.mustSetPassword = false;
     $("resetForm").hidden = true;
     $("authForm").hidden = false;
     history.replaceState(null, "", window.location.pathname);
     await refresh();
     appSay(t("auth.passwordUpdated"));
     await loadInvitePreview();
-  } catch (e) {
-    say("resetMessage", e?.message || String(e), true);
-  } finally {
-    state.resetSubmitting = false;
-    updateResetSubmit();
-  }
+  } catch (e) { say("resetMessage", e.message, true); }
 }
 
 async function logout() {
@@ -3556,27 +2735,8 @@ async function logout() {
   $("personDetails").hidden = true;
   state.user = null; state.profile = null; state.trees = [];
   state.currentTree = null;
-  // Per-login prompts start over for whoever logs in next.
-  state.pendingInvitation = null;
-  recoveryCheckedFor = null;
-  dismissedInvitationIds.clear();
-  adoptPromptShown = false;
-  adoptCandidate = null;
-  adoptCheckKey = null;
-  usernamePromptShown = false;
-  $("password").value = "";
   renderAll();
-  prefillIdentifier();
-  // A pending invitation survives logout (token stays in
-  // sessionStorage; only Dismiss/accept/decline clears it). Refetch
-  // the preview as signed-out so the banner shows the login state,
-  // and default to signup — the invitee is usually new.
-  if (state.inviteToken) {
-    setAuthMode("signup");
-    await loadInvitePreview();
-  } else {
-    renderInviteBanner();
-  }
+  renderInviteBanner();
 }
 
 // ---------------------------------------------------------------------------
@@ -3781,73 +2941,6 @@ function wire() {
 
   $("acceptTree").addEventListener("change", fillAcceptPersonas);
   $("acceptCancel").addEventListener("click", () => $("acceptDialog").close());
-
-  $("newPersonCancel").addEventListener("click",
-    () => $("newPersonDialog").close());
-  $("npFirst").addEventListener("input", updateNewPersonDuplicate);
-  $("npLast").addEventListener("input", updateNewPersonDuplicate);
-  $("newPersonForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const firstName = $("npFirst").value.trim();
-    if (!firstName) {
-      $("newPersonMessage").textContent = t("details.giveFirstName");
-      return appSay(t("details.giveFirstName"), true);
-    }
-    if (!newPersonSubmit) return $("newPersonDialog").close();
-    const submit = newPersonSubmit;
-    newPersonSubmit = null;
-    $("newPersonSubmit").disabled = true;
-    try {
-      await submit({
-        firstName,
-        lastName: $("npLast").value.trim(),
-        gender: $("npGender").value || null,
-        birthDate: $("npBirth").value || null,
-        isLiving: $("npLiving").checked,
-      });
-      $("newPersonDialog").close();
-    } catch (err) {
-      appSay(err.message, true);
-      $("newPersonMessage").textContent = err.message;
-      newPersonSubmit = submit; // let them fix and retry
-    } finally {
-      $("newPersonSubmit").disabled = false;
-    }
-  });
-  $("cuSkip").addEventListener("click", () => {
-    $("chooseUsernameDialog").close();
-    maybeShowAdoptOrConnect();
-  });
-  $("adoptLater").addEventListener("click",
-    () => $("adoptDialog").close());
-  $("adoptYes").addEventListener("click", adoptInvitedTree);
-  $("chooseUsernameForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const username = validateUsername($("cuUsername").value);
-    if (!username) {
-      $("cuMessage").textContent = t("username.invalid");
-      return;
-    }
-    const displayName = $("cuDisplayName").value.trim() || username;
-    $("cuSave").disabled = true;
-    try {
-      const { data, error } = await supabase.from("profiles")
-        .update({ username, display_name: displayName })
-        .eq("id", state.user.id).select("*").single();
-      if (error) throw error;
-      state.profile = data;
-      $("chooseUsernameDialog").close();
-      treeToast(t("username.saved", { username }));
-      renderAll();
-      maybeShowAdoptOrConnect();
-    } catch (err) {
-      $("cuMessage").textContent =
-        err.code === "23505" || /duplicate|unique/i.test(err.message || "")
-          ? t("username.taken") : err.message;
-    } finally {
-      $("cuSave").disabled = false;
-    }
-  });
   $("acceptForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
@@ -3860,48 +2953,42 @@ function wire() {
 }
 
 async function init() {
-  try {
-    captureInviteToken();
-    try { wire(); }
-    catch (e) { showBootError(e); } // keep booting; banner explains
-    applyLanguage(getLanguage(), { rerender: false });
-    // Arriving via an invite link: the invitee is usually new.
-    setAuthMode(state.inviteToken ? "signup" : "login");
-    if (isLive) {
-      const { createClient } = await withTimeout(import(
-        "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm"),
-        10000, "Loading the Supabase library");
-      supabase = createClient(config.supabaseUrl, config.supabaseAnonKey);
-      const { data, error } = await withTimeout(
-        supabase.auth.getSession(), 10000, "Checking your session");
-      if (error) throw error;
-      state.user = data.session?.user || null;
-      supabase.auth.onAuthStateChange((event, session) => {
-        state.user = session?.user || null;
-        if (event === "PASSWORD_RECOVERY") { showResetForm(); return; }
-        if (!state.user) renderAll();
-      });
-      if (window.location.hash.includes("type=recovery") ||
-          window.location.hash.includes("type=invite")) showResetForm();
-    } else if (demo?.user) {
-      state.user = demo.user;
-    }
-    if (state.user && !$("resetForm").hidden) {
-      renderSession();
-      showResetForm();
-    } else if (state.user) {
-      try { await refresh(); }
-      catch (e) { appSay(e.message, true); renderAll(); }
-    } else {
-      renderAll();
-    }
-    try { await loadInvitePreview(); }
-    catch (e) { console.warn("Invitation preview failed:", e); }
-  } catch (e) {
-    // CDN import / session check / language / render failure: surface
-    // it with a reload button and a visible view, never header-only.
-    showBootError(e);
+  captureInviteToken();
+  wire();
+  applyLanguage(getLanguage(), { rerender: false });
+  setAuthMode("login");
+  if (isLive) {
+    // Read BEFORE createClient: supabase-js clears the hash while
+    // detecting the session, so a later check misses invite landings
+    // and invitees enter without setting a password.
+    state.mustSetPassword = Boolean(authLandingType(window.location.hash));
+    const { createClient } = await import(
+      "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
+    supabase = createClient(config.supabaseUrl, config.supabaseAnonKey);
+    const { data } = await supabase.auth.getSession();
+    state.user = data.session?.user || null;
+    supabase.auth.onAuthStateChange((event, session) => {
+      state.user = session?.user || null;
+      if (event === "PASSWORD_RECOVERY") {
+        state.mustSetPassword = true; showResetForm(); return;
+      }
+      if (state.mustSetPassword) { showResetForm(); return; }
+      if (!state.user) renderAll();
+    });
+    if (state.mustSetPassword) showResetForm();
+  } else if (demo?.user) {
+    state.user = demo.user;
   }
+  if (state.user && !$("resetForm").hidden) {
+    renderSession();
+    showResetForm();
+  } else if (state.user) {
+    try { await refresh(); }
+    catch (e) { appSay(e.message, true); renderAll(); }
+  } else {
+    renderAll();
+  }
+  await loadInvitePreview();
 }
 
 init();
